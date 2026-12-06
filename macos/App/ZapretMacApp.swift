@@ -58,6 +58,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var testItem = NSMenuItem()
     private var versionItem = NSMenuItem()
     private var strategyItems: [NSMenuItem] = []
+    private var profileModeItems: [NSMenuItem] = []
     private var ipsetItems: [NSMenuItem] = []
     private var strategies: [Strategy] = []
     private var timer: Timer?
@@ -94,13 +95,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         buildMenu()
         refreshMenu()
         showPendingUpdateError()
-        timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
+        let refreshTimer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
             self?.refreshMenu()
         }
-        checkForUpdate()
-        updateTimer = Timer.scheduledTimer(withTimeInterval: 3600, repeats: true) { [weak self] _ in
-            self?.checkForUpdate()
-        }
+        // AppKit tracks an open status menu in a separate run loop mode.
+        RunLoop.main.add(refreshTimer, forMode: .default)
+        RunLoop.main.add(refreshTimer, forMode: .eventTracking)
+        timer = refreshTimer
     }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
@@ -119,7 +120,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let defaults = payloadURL.appendingPathComponent("default-lists", isDirectory: true)
         for name in try fileManager.contentsOfDirectory(atPath: defaults.path) {
             let target = lists.appendingPathComponent(name)
-            if !fileManager.fileExists(atPath: target.path) {
+            let previous = payloadURL.appendingPathComponent("previous-lists").appendingPathComponent(name)
+            if let stock = try? Data(contentsOf: previous), (try? Data(contentsOf: target)) == stock {
+                try Data(contentsOf: defaults.appendingPathComponent(name)).write(to: target, options: .atomic)
+            } else if !fileManager.fileExists(atPath: target.path) {
                 try fileManager.copyItem(at: defaults.appendingPathComponent(name), to: target)
             }
         }
@@ -162,6 +166,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         strategyRoot.submenu = strategyMenu
         menu.addItem(strategyRoot)
 
+        for (title, key, values) in [
+            ("YouTube WS", "youtube-ws", ["ws-disorder", "ws-disorder2", "ws-fake", "disabled"]),
+            ("Game Filter", "game-filter", ["disabled", "tcp", "udp", "all"])
+        ] {
+            let root = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+            let choices = NSMenu()
+            for value in values {
+                let item = NSMenuItem(title: value, action: #selector(selectProfileMode(_:)), keyEquivalent: "")
+                item.target = self
+                item.representedObject = [key, value, values[0]]
+                profileModeItems.append(item)
+                choices.addItem(item)
+            }
+            if key == "game-filter" {
+                choices.addItem(.separator())
+                for proto in ["tcp", "udp"] {
+                    let item = NSMenuItem(title: "Порты " + proto.uppercased() + "…", action: #selector(editGamePorts(_:)), keyEquivalent: "")
+                    item.target = self
+                    item.representedObject = proto
+                    choices.addItem(item)
+                }
+            }
+            root.submenu = choices
+            menu.addItem(root)
+        }
+
         let ipsetRoot = NSMenuItem(title: "Переключить IPSet", action: nil, keyEquivalent: "")
         let ipsetMenu = NSMenu()
         for mode in ["none", "loaded", "any"] {
@@ -182,7 +212,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         openLists.target = self
         menu.addItem(openLists)
         menu.addItem(.separator())
-        versionItem = NSMenuItem(title: versionTitle, action: #selector(installUpdate), keyEquivalent: "")
+        versionItem = NSMenuItem(title: versionTitle, action: nil, keyEquivalent: "")
         versionItem.target = self
         menu.addItem(versionItem)
         menu.addItem(.separator())
@@ -201,6 +231,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         for item in strategyItems {
             item.state = item.representedObject as? String == selectedStrategy ? .on : .off
             item.isEnabled = !busy
+        }
+        for item in profileModeItems {
+            guard let option = item.representedObject as? [String] else { continue }
+            let value = readState(from: dataRoot.appendingPathComponent(option[0]))
+            item.state = (value.isEmpty ? option[2] : value) == option[1] ? .on : .off
+            item.isEnabled = !busy && !testing
         }
         let selectedIPSet = readState(from: dataRoot.appendingPathComponent("ipset-mode"))
         for item in ipsetItems {
@@ -296,6 +332,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         } catch {
             showError(error.localizedDescription)
         }
+    }
+
+    @objc private func editGamePorts(_ sender: NSMenuItem) {
+        guard !busy && !testing, let proto = sender.representedObject as? String else { return }
+        let url = dataRoot.appendingPathComponent("game-ports-" + proto)
+        let saved = readState(from: url)
+        let alert = NSAlert()
+        alert.messageText = "Порты " + proto.uppercased()
+        alert.informativeText = "Введите порты или диапазоны через запятую, например 3000,5000-5100."
+        let field = NSTextField(string: saved.isEmpty ? "1024-65535" : saved)
+        field.frame.size = NSSize(width: 320, height: 24)
+        alert.accessoryView = field
+        alert.addButton(withTitle: "Сохранить")
+        alert.addButton(withTitle: "Отмена")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        let value = field.stringValue.replacingOccurrences(of: " ", with: "")
+        let ranges = value.components(separatedBy: ",")
+        guard value.utf8.count <= 1024, ranges.allSatisfy({ item in
+            let parts = item.components(separatedBy: "-")
+            guard parts.count <= 2, parts.allSatisfy({ part in
+                part.range(of: #"^[1-9][0-9]{0,4}$"#, options: .regularExpression) != nil
+            }), let lo = Int(parts[0]), let hi = Int(parts.last ?? "") else { return false }
+            return lo <= hi && hi <= 65535
+        }) else { showError("Допустимы порты от 1 до 65535 и возрастающие диапазоны."); return }
+        do {
+            try writeState(value, to: url)
+            applyIfRunning()
+        } catch { showError(error.localizedDescription) }
+    }
+
+    @objc private func selectProfileMode(_ sender: NSMenuItem) {
+        guard let option = sender.representedObject as? [String] else { return }
+        do {
+            try writeState(option[1], to: dataRoot.appendingPathComponent(option[0]))
+            refreshMenu()
+            applyIfRunning()
+        } catch { showError(error.localizedDescription) }
     }
 
     @objc private func selectIPSet(_ sender: NSMenuItem) {
@@ -521,7 +594,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self.refreshMenu()
             guard failure == nil else { return }
             if wasCancelled {
-                self.showInformation("Тест остановлен. Настройки восстановлены.")
+                if FileManager.default.fileExists(atPath: report.path) {
+                    NSWorkspace.shared.open(report)
+                }
+                self.showInformation("Тест остановлен. Частичные результаты сохранены.")
                 return
             }
             guard let text = try? String(contentsOf: report, encoding: .utf8) else {

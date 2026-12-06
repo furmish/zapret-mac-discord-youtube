@@ -83,6 +83,26 @@ probe_direct() {
     printf '%s\t%s\t%s\t%s\t%s\n' "$RANK" "$CONNECT" "$IP" "$CODE" "$TOTAL" >"$OUT"
 }
 
+doh_addresses() {
+    host=$1
+    server=$2
+    addr=$3
+    endpoint=$4
+    json=$5
+    run_user /usr/bin/curl -fsS --noproxy '*' --resolve "$server:443:$addr" \
+        --connect-timeout 2 --max-time 5 -H 'Accept: application/dns-json' \
+        "https://$server/$endpoint?name=$host&type=A" >"$json" 2>/dev/null || return 1
+    [ "$(/usr/bin/plutil -extract Status raw "$json" 2>/dev/null)" = 0 ] || return 1
+    n=0
+    while [ "$n" -lt 64 ]; do
+        type=$(/usr/bin/plutil -extract "Answer.$n.type" raw "$json" 2>/dev/null) || break
+        if [ "$type" = 1 ]; then
+            /usr/bin/plutil -extract "Answer.$n.data" raw "$json"
+        fi
+        n=$((n + 1))
+    done
+}
+
 discover_target() {
     INDEX=$1
     HOST=$2
@@ -91,8 +111,10 @@ discover_target() {
     run_user /usr/bin/dig +time=1 +tries=1 +short "$HOST" A >"$DIR/system" 2>/dev/null &
     run_user /usr/bin/dig @1.1.1.1 +time=1 +tries=1 +short "$HOST" A >"$DIR/cloudflare" 2>/dev/null &
     run_user /usr/bin/dig @8.8.8.8 +time=1 +tries=1 +short "$HOST" A >"$DIR/google" 2>/dev/null &
+    doh_addresses "$HOST" dns.google 8.8.8.8 resolve "$DIR/google.json" >"$DIR/google-https" &
+    doh_addresses "$HOST" cloudflare-dns.com 1.1.1.1 dns-query "$DIR/cloudflare.json" >"$DIR/cloudflare-https" &
     wait
-    /usr/bin/awk '/^([0-9]{1,3}\.){3}[0-9]{1,3}$/' "$DIR/system" "$DIR/cloudflare" "$DIR/google" 2>/dev/null | /usr/bin/sort -u >"$DIR/ips"
+    /usr/bin/awk '/^([0-9]{1,3}\.){3}[0-9]{1,3}$/' "$DIR/system" "$DIR/cloudflare" "$DIR/google" "$DIR/google-https" "$DIR/cloudflare-https" 2>/dev/null | /usr/bin/sort -u >"$DIR/ips"
     NUMBER=0
     while IFS= read -r IP; do
         NUMBER=$((NUMBER + 1))
@@ -254,7 +276,7 @@ BEST_NAMES=''
 STRATEGY_NUMBER=0
 STRATEGY_TOTAL=$(/usr/bin/wc -l <"$SOURCE/strategies.tsv" | /usr/bin/tr -d ' ')
 MAX_TOTAL=$((AVAILABLE_COUNT * (3 + TLS13)))
-printf '\n%-34s %7s %7s %7s %7s %7s\n' 'Strategy' 'Score' 'Ping' 'HTTP' 'TLS1.2' 'TLS1.3' >>"$REPORT"
+printf '\n%-34s %7s %7s %7s %7s %7s %15s\n' 'Strategy' 'Score' 'Ping' 'HTTP' 'TLS1.2' 'TLS1.3' 'YouTube TLS1.2' >>"$REPORT"
 TAB=$(printf '\t')
 if [ "$AVAILABLE_COUNT" -eq 0 ]; then
     printf 'Нет доступных IP\n' >>"$REPORT"
@@ -289,6 +311,7 @@ EOF
     SCORE=0
     TLS_SCORE=0
     TOTAL=0
+    YOUTUBE_TLS12=SKIP
     PING_OK=0
     HTTP_OK=0
     TLS12_OK=0
@@ -301,6 +324,7 @@ EOF
         PING=$(/usr/bin/awk -F "$TAB" '{print $1}' "$RESULT_DIR/$INDEX-ping")
         HTTP=$(/usr/bin/awk -F "$TAB" '{print $1}' "$RESULT_DIR/$INDEX-http")
         TLS12_RESULT=$(/usr/bin/awk -F "$TAB" '{print $1}' "$RESULT_DIR/$INDEX-tls12")
+        if [ "$HOST" = www.youtube.com ]; then YOUTUBE_TLS12=$TLS12_RESULT; fi
         TLS13_RESULT='N/A'
         if [ "$TLS13" -eq 1 ]; then TLS13_RESULT=$(/usr/bin/awk -F "$TAB" '{print $1}' "$RESULT_DIR/$INDEX-tls13"); fi
         TOTAL=$((TOTAL + 3 + TLS13))
@@ -312,7 +336,7 @@ EOF
 $TARGETS
 EOF
     if [ "$TLS13" -eq 1 ]; then TLS13_TEXT="$TLS13_OK/$AVAILABLE_COUNT"; else TLS13_TEXT='-'; fi
-    printf '%-34s %7s %7s %7s %7s %7s\n' "$STRATEGY_NAME" "$SCORE/$TOTAL" "$PING_OK/$AVAILABLE_COUNT" "$HTTP_OK/$AVAILABLE_COUNT" "$TLS12_OK/$AVAILABLE_COUNT" "$TLS13_TEXT" >>"$REPORT"
+    printf '%-34s %7s %7s %7s %7s %7s %15s\n' "$STRATEGY_NAME" "$SCORE/$TOTAL" "$PING_OK/$AVAILABLE_COUNT" "$HTTP_OK/$AVAILABLE_COUNT" "$TLS12_OK/$AVAILABLE_COUNT" "$TLS13_TEXT" "$YOUTUBE_TLS12" >>"$REPORT"
     if [ "$SCORE" -gt "$BEST_SCORE" ] || { [ "$SCORE" -eq "$BEST_SCORE" ] && [ "$TLS_SCORE" -gt "$BEST_TLS" ]; }; then
         BEST_SCORE=$SCORE
         BEST_TLS=$TLS_SCORE

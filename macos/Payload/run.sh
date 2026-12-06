@@ -54,14 +54,19 @@ case "$GATEWAY_MAC" in
     *) exit 1 ;;
 esac
 
+gateway6_on_interface() {
+    /sbin/route -n get -inet6 default 2>/dev/null | /usr/bin/awk -v iface="$PHYSICAL_IFACE" '
+        /gateway:/ {gateway = $2}
+        /interface:/ {dev = $2}
+        END {if (dev == iface) print gateway}'
+}
+GATEWAY6=$(gateway6_on_interface)
 GATEWAY6_MAC=
-if /sbin/route -n get -inet6 default >/var/run/zapret-macos.route6 2>/dev/null; then
-    GATEWAY6=$(/usr/bin/awk '/gateway:/{print $2; exit}' /var/run/zapret-macos.route6)
-    if [ -n "$GATEWAY6" ]; then
-        GATEWAY6_MAC=$(/usr/sbin/ndp -n "$GATEWAY6" 2>/dev/null | /usr/bin/awk '/ at |%/{for(i=1;i<=NF;i++) if($i ~ /^([0-9a-f]{1,2}:){5}[0-9a-f]{1,2}$/){print $i; exit}}')
-    fi
+if [ -n "$GATEWAY6" ]; then
+    /sbin/ping6 -c 1 -W 1000 "$GATEWAY6" >/dev/null 2>&1 || true
+    GATEWAY6_MAC=$(/usr/sbin/ndp -n "$GATEWAY6" 2>/dev/null | /usr/bin/awk -v iface="$PHYSICAL_IFACE" '
+        $3 == iface && $2 ~ /^([[:xdigit:]]{1,2}:){5}[[:xdigit:]]{1,2}$/ {print $2; exit}')
 fi
-/bin/rm -f /var/run/zapret-macos.route6
 
 STRATEGY=$(/usr/bin/tr -d '[:space:]' <"$DATA_ROOT/selected-strategy" 2>/dev/null || true)
 if ! printf '%s\n' "$STRATEGY" | /usr/bin/grep -Eq '^general(-[a-z0-9]+)*$' || [ ! -f "$BASE/strategies/$STRATEGY.conf.in" ]; then
@@ -86,7 +91,16 @@ case "$IPSET_MODE" in
     *) IPSET="$BASE/ipset-none.txt" ;;
 esac
 
-/usr/bin/sed -e "s|@BASE@|$BASE|g" -e "s|@LISTS@|$RUNTIME_LISTS|g" -e "s|@IPSET@|$IPSET|g" "$BASE/strategies/$STRATEGY.conf.in" > /var/run/zapret-macos.conf
+WS_MODE=$(cat "$DATA_ROOT/youtube-ws" 2>/dev/null || true)
+case "$WS_MODE" in disabled|ws-fake|ws-disorder|ws-disorder2) ;; *) WS_MODE=ws-disorder ;; esac
+if [ "$WS_MODE" != disabled ]; then export ZAPRET_OBSERVE_TLS=1; fi
+GAME_MODE=$(cat "$DATA_ROOT/game-filter" 2>/dev/null || true)
+GAME_TCP=12
+GAME_UDP=12
+case "$GAME_MODE" in tcp|all) GAME_TCP=$(/bin/sh "$BASE/game-ports.sh" "$DATA_ROOT/game-ports-tcp") ;; esac
+case "$GAME_MODE" in udp|all) GAME_UDP=$(/bin/sh "$BASE/game-ports.sh" "$DATA_ROOT/game-ports-udp") ;; esac
+/bin/sh "$BASE/render-profile.sh" "$BASE" "$RUNTIME_LISTS" "$IPSET" "$STRATEGY" "$WS_MODE" "$GAME_TCP" "$GAME_UDP" > /var/run/zapret-macos.conf
+
 
 export ZAPRET_IFACE="$PHYSICAL_IFACE"
 export ZAPRET_GATEWAY_MAC="$GATEWAY_MAC"
@@ -110,15 +124,27 @@ if /sbin/pfctl -s info 2>/dev/null | /usr/bin/grep -q '^Status: Disabled'; then
     if [ -n "$TOKEN" ]; then /bin/echo "$TOKEN" >"$TOKEN_FILE"; fi
 fi
 
-printf '%s\n' \
-  'pass out quick route-to (utun50 10.77.0.2) inet proto tcp from any to any port {80,443,2053,2083,2087,2096,8443} user { >root } no state' \
-  'pass out quick route-to (utun50 10.77.0.2) inet proto udp from any to any port {443,19294:19344,50000:50100} user { >root } no state' \
-  | /sbin/pfctl -a "$ANCHOR" -f -
+PF_TCP="80,443,2053,2083,2087,2096,8443,$(printf '%s' "$GAME_TCP" | tr '-' ':')"
+PF_UDP="443,19294:19344,50000:50100,$(printf '%s' "$GAME_UDP" | tr '-' ':')"
+write_rules() {
+    family=$1
+    peer=$2
+    printf '%s\n' \
+      "pass out quick route-to (utun50 $peer) $family proto tcp from any to any port {$PF_TCP} user { >root } no state" \
+      "pass out quick route-to (utun50 $peer) $family proto udp from any to any port {$PF_UDP} user { >root } no state"
+}
+if [ -n "$GATEWAY6_MAC" ]; then
+    /sbin/ifconfig utun50 inet6 fd77:7a70:7265::1 fd77:7a70:7265::2 prefixlen 128 alias
+fi
+{
+    write_rules inet 10.77.0.2
+    if [ -n "$GATEWAY6_MAC" ]; then write_rules inet6 fd77:7a70:7265::2; fi
+} | /sbin/pfctl -a "$ANCHOR" -f -
 
 while kill -0 "$ENGINE_PID" 2>/dev/null; do
     sleep 2
     CURRENT_IFACE=$(/sbin/route -n get default 2>/dev/null | /usr/bin/awk '/interface:/{print $2; exit}')
     CURRENT_GATEWAY=$(/sbin/route -n get default 2>/dev/null | /usr/bin/awk '/gateway:/{print $2; exit}')
-    if [ "$CURRENT_IFACE" != "$PHYSICAL_IFACE" ] || [ "$CURRENT_GATEWAY" != "$GATEWAY" ]; then exit 1; fi
+    if [ "$CURRENT_IFACE" != "$PHYSICAL_IFACE" ] || [ "$CURRENT_GATEWAY" != "$GATEWAY" ] || [ "$(gateway6_on_interface)" != "$GATEWAY6" ]; then exit 1; fi
 done
 exit 1
