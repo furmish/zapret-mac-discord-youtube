@@ -1,6 +1,5 @@
 import AppKit
 import Foundation
-import ServiceManagement
 
 struct Strategy {
     let id: String
@@ -97,7 +96,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         }
         buildMenu()
-        registerLoginItemIfNeeded()
+        configureLoginAgentIfNeeded()
         refreshMenu()
         showPendingUpdateError()
         let refreshTimer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
@@ -113,34 +112,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    private func registerLoginItemIfNeeded() {
-        let installedPath = "/Library/ZapretMac/ZapretMac.app"
-        guard Bundle.main.bundleURL.resolvingSymlinksInPath().path == installedPath else { return }
-
+    private func configureLoginAgentIfNeeded() {
         let defaults = UserDefaults.standard
-        let key = "didRegisterLoginItem"
+        let key = "didConfigureLoginAgent"
         guard !defaults.bool(forKey: key) else { return }
+        guard LoginAgent.hasInstalledApplication(fileManager: fileManager) else { return }
 
-        let service = SMAppService.mainApp
         do {
-            switch service.status {
-            case .notRegistered:
-                try service.register()
-            case .enabled, .requiresApproval:
-                break
-            case .notFound:
-                return
-            @unknown default:
-                return
-            }
-            // Respect later changes made in System Settings.
+            try LoginAgent.install(in: fileManager.homeDirectoryForCurrentUser, fileManager: fileManager)
+            // Respect a user's later decision to remove or disable the agent.
             defaults.set(true, forKey: key)
         } catch {
-            if service.status == .requiresApproval {
-                defaults.set(true, forKey: key)
-            } else {
-                NSLog("ZapretMac login item registration failed: %@", error.localizedDescription)
-            }
+            NSLog("ZapretMac login agent installation failed: %@", error.localizedDescription)
         }
     }
 
