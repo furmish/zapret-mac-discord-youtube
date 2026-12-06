@@ -33,6 +33,11 @@ bool macsend_to_tunnel(const char *ifout)
 }
 bool macsend_local(sa_family_t family, const void *packet, size_t length)
 {
+    if (tunnel_fd < 0 || !packet || !length)
+    {
+        errno = EINVAL;
+        return false;
+    }
     uint32_t prefix = htonl(family);
     struct iovec vec[] = {{&prefix, sizeof(prefix)}, {(void *)packet, length}};
     return writev(tunnel_fd, vec, 2) == (ssize_t)(length + sizeof(prefix));
