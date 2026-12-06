@@ -17,22 +17,29 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Find latest successful macOS Universal run
+      - uses: actions/checkout@v4
+
+      - name: Find the successful macOS Universal run for this commit
         id: find-run
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          # Pin the artifact to the commit being released. Taking the most
+          # recent green run would publish whatever landed after the tag.
+          SHA=$(git rev-parse HEAD)
+
           RUN_ID=$(gh api \
-            "repos/${{ github.repository }}/actions/workflows/macos.yml/runs?status=success&per_page=1" \
+            "repos/${{ github.repository }}/actions/workflows/macos.yml/runs?status=success&head_sha=$SHA&per_page=1" \
             --jq '.workflow_runs[0].id')
 
           if [ -z "$RUN_ID" ] || [ "$RUN_ID" = "null" ]; then
-            echo "No successful workflow run found"
+            echo "No successful macos.yml run for $SHA."
+            echo "Run the build workflow on this commit before releasing."
             exit 1
           fi
 
           echo "run_id=$RUN_ID" >> "$GITHUB_OUTPUT"
-          echo "Using workflow run: $RUN_ID"
+          echo "Using workflow run $RUN_ID for $SHA"
 
       - name: Download artifact
         env:
@@ -43,6 +50,11 @@ jobs:
           gh run download "${{ steps.find-run.outputs.run_id }}" \
             --repo "${{ github.repository }}" \
             --name "ZapretMac-macOS-universal" \
+            --dir artifact
+
+          gh run download "${{ steps.find-run.outputs.run_id }}" \
+            --repo "${{ github.repository }}" \
+            --name "ZapretMac-Installer" \
             --dir artifact
 
           ls -la artifact
@@ -62,6 +74,7 @@ jobs:
 
           gh release create "${{ inputs.tag }}" \
             artifact/ZapretMac-macOS-universal.zip \
+            artifact/ZapretMac-*-Installer.zip \
             --repo "${{ github.repository }}" \
             --title "${{ inputs.tag }}" \
             --generate-notes
