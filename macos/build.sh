@@ -11,6 +11,10 @@ RESOURCES="$CONTENTS/Resources"
 SDK=$(/usr/bin/xcrun --sdk macosx --show-sdk-path)
 SWIFTC=$(/usr/bin/xcrun -f swiftc)
 CLANG=$(/usr/bin/xcrun -f clang)
+# Read the version from the bundle rather than repeating it here: the
+# release workflow checks the archive name against Info.plist, so a stale
+# literal would silently ship a mislabelled installer.
+VERSION=$(/usr/bin/plutil -extract CFBundleShortVersionString raw -o - "$ROOT/macos/Info.plist")
 
 /bin/rm -rf "$BUILD"
 /bin/mkdir -p "$MACOS" "$RESOURCES" "$DIST"
@@ -35,6 +39,6 @@ INSTALLER="$BUILD/ZapretMac-Installer"
 /usr/bin/ditto "$APP" "$INSTALLER/ZapretMac.app"
 /bin/cp "$ROOT/LICENSE" "$INSTALLER/LICENSE"
 /usr/bin/install -m 755 "$ROOT/macos/Install ZapretMac.command" "$INSTALLER/Install ZapretMac.command"
-/usr/bin/ditto -c -k --sequesterRsrc --keepParent "$INSTALLER" "$DIST/ZapretMac-2.0.0-Installer.zip"
+/usr/bin/ditto -c -k --sequesterRsrc --keepParent "$INSTALLER" "$DIST/ZapretMac-$VERSION-Installer.zip"
 /usr/bin/file "$MACOS/ZapretMac" "$RESOURCES/Payload/bin/utunws"
 /usr/bin/codesign --verify --deep --strict "$APP"
