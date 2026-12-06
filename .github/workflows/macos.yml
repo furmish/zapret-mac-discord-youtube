@@ -9,7 +9,10 @@ on:
 
 jobs:
   build:
-    runs-on: macos-14
+    # macos-14 was retired from the hosted runners. The deployment target is
+    # pinned to macos14.0 in build.sh and build-engine.sh, so a newer SDK
+    # still produces binaries that load on macOS 14.
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
       - name: Build
