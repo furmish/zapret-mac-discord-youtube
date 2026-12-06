@@ -35,10 +35,6 @@
 #include <syslog.h>
 #include <grp.h>
 
-#ifdef __CYGWIN__
-#include "win.h"
-#endif
-
 #ifdef USE_SYSTEMD
 #include <systemd/sd-daemon.h>
 #endif
