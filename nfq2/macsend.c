@@ -144,19 +144,19 @@ bool macsend_packet(sa_family_t family, const void *packet, size_t length)
 		errno = EINVAL;
 		return false;
 	}
-	uint8_t frame[ETHER_HDR_LEN + 65535];
-	struct ether_header *ethernet = (struct ether_header *)frame;
-	memcpy(ethernet->ether_dhost, family == AF_INET6 ? gateway6_mac : gateway4_mac, ETHER_ADDR_LEN);
-	memcpy(ethernet->ether_shost, source_mac, ETHER_ADDR_LEN);
-	if (family == AF_INET)
-		ethernet->ether_type = htons(ETHERTYPE_IP);
-	else if (family == AF_INET6)
-		ethernet->ether_type = htons(ETHERTYPE_IPV6);
-	else
+	if (family != AF_INET && family != AF_INET6)
 	{
 		errno = EAFNOSUPPORT;
 		return false;
 	}
+	// Static rather than automatic: a 64K frame would be most of the 512K
+	// stack of a non-main thread. Every caller runs on the single packet
+	// processing path, so one shared buffer is enough.
+	static uint8_t frame[ETHER_HDR_LEN + 65535];
+	struct ether_header *ethernet = (struct ether_header *)frame;
+	memcpy(ethernet->ether_dhost, family == AF_INET6 ? gateway6_mac : gateway4_mac, ETHER_ADDR_LEN);
+	memcpy(ethernet->ether_shost, source_mac, ETHER_ADDR_LEN);
+	ethernet->ether_type = htons(family == AF_INET6 ? ETHERTYPE_IPV6 : ETHERTYPE_IP);
 	memcpy(frame + ETHER_HDR_LEN, packet, length);
 	if (family == AF_INET)
 	{
