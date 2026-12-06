@@ -199,25 +199,23 @@ extension ServiceControl: ZapretServiceControl {
                 reply(1, "Службе нужен защищённый каталог приложения, принадлежащий root.")
                 return
             }
-            // The script waits for the menu bar app to quit before it swaps
-            // the bundle, and the app only quits once this call returns, so
-            // it has to run detached instead of being waited on here.
+            // Keep the app open while the service downloads and checks the archive.
+            // A separate launchd job performs the swap after the client exits.
             let process = Process()
             process.executableURL = URL(fileURLWithPath: "/bin/sh")
-            // $0 is the log path and the script arguments follow, so the
-            // redirection target stays out of the forwarded "$@".
-            process.arguments = ["-c",
-                "exec /usr/bin/nohup /bin/sh \"$@\" >>\"$0\" 2>&1 </dev/null &",
-                dataRoot + "/update.log", payload + "/update-app.sh", tag,
+            process.arguments = [payload + "/update-app.sh", tag,
                 String(appProcess), wasRunning ? "1" : "0", dataRoot,
                 String(self.uid), String(account.pointee.pw_gid)]
             process.currentDirectoryURL = URL(fileURLWithPath: "/")
             process.environment = ["PATH": "/usr/bin:/bin:/usr/sbin:/sbin"]
+            let output = Pipe()
+            process.standardOutput = output
+            process.standardError = output
             do {
                 try process.run()
+                let result = output.fileHandleForReading.readDataToEndOfFile()
                 process.waitUntilExit()
-                reply(process.terminationStatus,
-                      process.terminationStatus == 0 ? "" : "Не удалось запустить установку обновления.")
+                reply(process.terminationStatus, String(decoding: result, as: UTF8.self))
             } catch { reply(1, error.localizedDescription) }
         }
     }
