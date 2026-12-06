@@ -159,6 +159,14 @@ fi
     if [ -n "$GATEWAY6_MAC" ]; then write_rules inet6 fd77:7a70:7265::2; fi
 } | /sbin/pfctl -a "$ANCHOR" -f -
 
+# The gateway MAC and interface are captured once and baked into the pf
+# rules and the engine environment, so they cannot be updated in place.
+# Both exits below are deliberate failures: the plist sets KeepAlive with
+# SuccessfulExit=false, so a non-zero status is what makes launchd rebuild
+# the whole setup. Leaving either path as a success would silently keep
+# routing through a stale gateway after the network changed.
+# A clean stop goes through stop.sh, which disables the job first, so
+# these restarts never fight an intentional shutdown.
 while kill -0 "$ENGINE_PID" 2>/dev/null; do
     sleep 2
     CURRENT_IFACE=$(/sbin/route -n get default 2>/dev/null | /usr/bin/awk '/interface:/{print $2; exit}')
