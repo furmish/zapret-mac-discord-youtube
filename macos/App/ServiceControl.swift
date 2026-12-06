@@ -1,4 +1,5 @@
 import Foundation
+import Security
 
 @objc protocol ZapretServiceControl {
     func health(reply: @escaping (Bool) -> Void)
@@ -20,7 +21,8 @@ enum ServiceOperation: String {
 
 final class ServiceControl: NSObject, NSXPCListenerDelegate {
     static let name = "io.github.flowseal.zapretmac.control"
-    private static let installedPayload = "/Library/ZapretMac/ZapretMac.app/Contents/Resources/Payload"
+    private static let installedApp = "/Library/ZapretMac/ZapretMac.app"
+    private static let installedPayload = installedApp + "/Contents/Resources/Payload"
     private static let operations = DispatchQueue(label: name)
     private let uid: uid_t
 
@@ -50,11 +52,36 @@ final class ServiceControl: NSObject, NSXPCListenerDelegate {
     }
 
     func listener(_ listener: NSXPCListener, shouldAcceptNewConnection connection: NSXPCConnection) -> Bool {
-        guard connection.effectiveUserIdentifier == uid, uid == FileManager.default.attributesOfConsoleOwner else { return false }
+        guard connection.effectiveUserIdentifier == uid, uid == FileManager.default.attributesOfConsoleOwner,
+              Self.clientMatchesInstalledApp(connection) else { return false }
         connection.exportedInterface = NSXPCInterface(with: ZapretServiceControl.self)
         connection.exportedObject = ServiceControl(uid: uid)
         connection.resume()
         return true
+    }
+
+    // The UID check alone lets any process of the logged-in user drive the
+    // privileged scripts. Require the peer to be the very binary launchd was
+    // pointed at: a designated requirement would not work here because release
+    // builds are ad-hoc signed with no Team ID, so compare code identities.
+    private static func clientMatchesInstalledApp(_ connection: NSXPCConnection) -> Bool {
+        let attributes = [kSecGuestAttributePid: NSNumber(value: connection.processIdentifier)]
+        var peer: SecCode?
+        guard SecCodeCopyGuestWithAttributes(nil, attributes as CFDictionary, [], &peer) == errSecSuccess,
+              let peer,
+              let expected = installedAppRequirement() else { return false }
+        return SecCodeCheckValidity(peer, [], expected) == errSecSuccess
+    }
+
+    private static func installedAppRequirement() -> SecRequirement? {
+        var installed: SecStaticCode?
+        guard protectedPayload(installedApp),
+              SecStaticCodeCreateWithPath(URL(fileURLWithPath: installedApp) as CFURL, [], &installed) == errSecSuccess,
+              let installed,
+              SecStaticCodeCheckValidity(installed, [], nil) == errSecSuccess else { return nil }
+        var requirement: SecRequirement?
+        guard SecCodeCopyDesignatedRequirement(installed, [], &requirement) == errSecSuccess else { return nil }
+        return requirement
     }
 }
 
