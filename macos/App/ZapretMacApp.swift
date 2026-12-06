@@ -68,6 +68,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var timer: Timer?
     private var updateTimer: Timer?
     private var busy = false
+    private var quitting = false
+    private var quitItem = NSMenuItem()
     private var testing = false
     private var cancellingTest = false
     private var checkingForUpdate = false
@@ -235,9 +237,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         versionItem.target = self
         menu.addItem(versionItem)
         menu.addItem(.separator())
-        let quit = NSMenuItem(title: "Выход", action: #selector(quitApp), keyEquivalent: "q")
-        quit.target = self
-        menu.addItem(quit)
+        quitItem = NSMenuItem(title: "Выход", action: #selector(quitApp), keyEquivalent: "q")
+        quitItem.target = self
+        menu.addItem(quitItem)
     }
 
     private func refreshMenu() {
@@ -262,6 +264,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             item.isEnabled = !busy
         }
         startStopItem.isEnabled = !busy
+        quitItem.isEnabled = !busy && !testing && !updating
         if updating {
             versionItem.title = "Установка обновления…"
         } else if let release = availableRelease {
@@ -285,7 +288,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func checkNetworkStatus() {
-        guard statusConnection == nil, Date() >= nextStatusCheck else { return }
+        guard !quitting, statusConnection == nil, Date() >= nextStatusCheck else { return }
         nextStatusCheck = Date(timeIntervalSinceNow: 3)
         let connection = NSXPCConnection(machServiceName: ServiceControl.name, options: .privileged)
         connection.remoteObjectInterface = NSXPCInterface(with: ZapretServiceControl.self)
@@ -599,7 +602,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func quitApp() {
-        NSApp.terminate(nil)
+        guard !busy, !testing, !updating else { return }
+        quitting = true
+        statusConnection?.invalidate()
+        statusConnection = nil
+        runPrivileged(.quit) { [weak self] failure in
+            if failure == nil {
+                NSApp.terminate(nil)
+            } else {
+                self?.quitting = false
+                self?.refreshMenu()
+            }
+        }
     }
 
     private func runPrivileged(_ operation: ServiceOperation, completion: ((String?) -> Void)? = nil) {

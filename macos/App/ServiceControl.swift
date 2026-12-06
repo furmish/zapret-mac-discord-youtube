@@ -14,12 +14,12 @@ enum NetworkStatus: Int32 {
 }
 
 enum ServiceOperation: String {
-    case start, stop, restart, test
+    case start, stop, restart, test, quit
 
     var script: String {
         switch self {
         case .start: return "install.sh"
-        case .stop: return "stop.sh"
+        case .stop, .quit: return "stop.sh"
         case .restart: return "restart.sh"
         case .test: return "test-strategies.sh"
         }
@@ -32,6 +32,7 @@ final class ServiceControl: NSObject, NSXPCListenerDelegate {
     private static let installedPayload = installedApp + "/Contents/Resources/Payload"
     private static let operations = DispatchQueue(label: name)
     private let uid: uid_t
+    private var exitOnDisconnect = false
 
     private init(uid: uid_t) { self.uid = uid }
 
@@ -62,7 +63,13 @@ final class ServiceControl: NSObject, NSXPCListenerDelegate {
         guard connection.effectiveUserIdentifier == uid, uid == FileManager.default.attributesOfConsoleOwner,
               Self.clientMatchesInstalledApp(connection) else { return false }
         connection.exportedInterface = NSXPCInterface(with: ZapretServiceControl.self)
-        connection.exportedObject = ServiceControl(uid: uid)
+        let client = ServiceControl(uid: uid)
+        connection.exportedObject = client
+        connection.invalidationHandler = {
+            Self.operations.async {
+                if client.exitOnDisconnect { exit(0) }
+            }
+        }
         connection.resume()
         return true
     }
@@ -162,6 +169,9 @@ extension ServiceControl: ZapretServiceControl {
                 try process.run()
                 let result = output.fileHandleForReading.readDataToEndOfFile()
                 process.waitUntilExit()
+                if command == .quit && process.terminationStatus == 0 {
+                    self.exitOnDisconnect = true
+                }
                 reply(process.terminationStatus, String(decoding: result, as: UTF8.self))
             } catch { reply(1, error.localizedDescription) }
         }
