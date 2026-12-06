@@ -1,5 +1,7 @@
-import os,socket,ssl,struct,tempfile,subprocess
+import os,socket,struct,sys,tempfile,subprocess
 from pathlib import Path
+sys.path.insert(0,str(Path(__file__).resolve().parent))
+from clienthello import client_hello
 root = Path(__file__).resolve().parents[1]
 p = root/'macos/Payload'
 profile=subprocess.check_output(['sh',p/'render-profile.sh',p,p/'default-lists',p/'ipset-none.txt','general','ws-disorder','12','12'])
@@ -19,11 +21,7 @@ with tempfile.NamedTemporaryFile() as config:
     tun.send(struct.pack('!I',socket.AF_INET)+ip+tcp)
    send_tcp(1000,2,b'')
    assert link.recv(65535)[33] == 2
-   hello=ssl.MemoryBIO()
-   conn=ssl.create_default_context().wrap_bio(ssl.MemoryBIO(),hello,server_hostname='test.googlevideo.com')
-   try:conn.do_handshake()
-   except ssl.SSLWantReadError:pass
-   payload=hello.read()
+   payload=client_hello('test.googlevideo.com')
    send_tcp(1001,24,payload)
    # The first ClientHello teaches the hostname cache. A new SYN to the
    # same destination must receive the window from the GooglevideoWS profile.
