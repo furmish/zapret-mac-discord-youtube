@@ -4,6 +4,8 @@ import Security
 @objc protocol ZapretServiceControl {
     func health(reply: @escaping (Bool) -> Void)
     func perform(_ operation: String, reply: @escaping (Int32, String) -> Void)
+    func installUpdate(tag: String, appProcess: Int32, wasRunning: Bool,
+                       reply: @escaping (Int32, String) -> Void)
 }
 
 enum ServiceOperation: String {
@@ -123,6 +125,51 @@ extension ServiceControl: ZapretServiceControl {
                 let result = output.fileHandleForReading.readDataToEndOfFile()
                 process.waitUntilExit()
                 reply(process.terminationStatus, String(decoding: result, as: UTF8.self))
+            } catch { reply(1, error.localizedDescription) }
+        }
+    }
+
+    // Only the release tag crosses the boundary. The script downloads the
+    // asset and checks the published digest itself, so a compromised client
+    // cannot substitute its own archive.
+    func installUpdate(tag: String, appProcess: Int32, wasRunning: Bool,
+                       reply: @escaping (Int32, String) -> Void) {
+        guard !tag.isEmpty, tag.count <= 64,
+              tag.allSatisfy({ $0.isLetter || $0.isNumber || "._+-".contains($0) }) else {
+            reply(1, "Недопустимое имя релиза.")
+            return
+        }
+        Self.operations.async {
+            guard self.uid == FileManager.default.attributesOfConsoleOwner,
+                  let account = getpwuid(self.uid), let home = account.pointee.pw_dir else {
+                reply(1, "Активный пользователь изменился.")
+                return
+            }
+            let dataRoot = String(cString: home) + "/Library/Application Support/ZapretMac"
+            let payload = Self.installedPayload
+            guard Self.protectedPayload(payload) else {
+                reply(1, "Службе нужен защищённый каталог приложения, принадлежащий root.")
+                return
+            }
+            // The script waits for the menu bar app to quit before it swaps
+            // the bundle, and the app only quits once this call returns, so
+            // it has to run detached instead of being waited on here.
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/bin/sh")
+            // $0 is the log path and the script arguments follow, so the
+            // redirection target stays out of the forwarded "$@".
+            process.arguments = ["-c",
+                "exec /usr/bin/nohup /bin/sh \"$@\" >>\"$0\" 2>&1 </dev/null &",
+                dataRoot + "/update.log", payload + "/update-app.sh", tag,
+                String(appProcess), wasRunning ? "1" : "0", dataRoot,
+                String(self.uid), String(account.pointee.pw_gid)]
+            process.currentDirectoryURL = URL(fileURLWithPath: "/")
+            process.environment = ["PATH": "/usr/bin:/bin:/usr/sbin:/sbin"]
+            do {
+                try process.run()
+                process.waitUntilExit()
+                reply(process.terminationStatus,
+                      process.terminationStatus == 0 ? "" : "Не удалось запустить установку обновления.")
             } catch { reply(1, error.localizedDescription) }
         }
     }

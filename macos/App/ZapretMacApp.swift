@@ -6,6 +6,30 @@ struct Strategy {
     let name: String
 }
 
+struct GitHubRelease: Decodable {
+    let tagName: String
+    let assets: [GitHubReleaseAsset]
+
+    enum CodingKeys: String, CodingKey {
+        case tagName = "tag_name"
+        case assets
+    }
+}
+
+struct GitHubReleaseAsset: Decodable {
+    let name: String
+    let downloadURL: URL
+    // Required rather than optional: the privileged installer refuses to run
+    // without a digest, so a release that lacks one is not offered at all.
+    let digest: String
+
+    enum CodingKeys: String, CodingKey {
+        case name
+        case downloadURL = "browser_download_url"
+        case digest
+    }
+}
+
 @main
 struct ZapretMacMain {
     static func main() {
@@ -39,9 +63,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var ipsetItems: [NSMenuItem] = []
     private var strategies: [Strategy] = []
     private var timer: Timer?
+    private var updateTimer: Timer?
     private var busy = false
     private var testing = false
     private var cancellingTest = false
+    private var checkingForUpdate = false
+    private var updating = false
+    private var availableRelease: GitHubRelease?
+    private let releaseAssetName = "ZapretMac-macOS-universal.zip"
+    private let releaseURL = URL(string: "https://api.github.com/repos/furmish/zapret-mac-discord-youtube/releases")!
 
 
     private var dataRoot: URL {
@@ -72,6 +102,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         RunLoop.main.add(refreshTimer, forMode: .default)
         RunLoop.main.add(refreshTimer, forMode: .eventTracking)
         timer = refreshTimer
+        checkForUpdate()
+        updateTimer = Timer.scheduledTimer(withTimeInterval: 3600, repeats: true) { [weak self] _ in
+            self?.checkForUpdate()
+        }
     }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
@@ -176,7 +210,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         openLists.target = self
         menu.addItem(openLists)
         menu.addItem(.separator())
-        versionItem = NSMenuItem(title: versionTitle, action: nil, keyEquivalent: "")
+        versionItem = NSMenuItem(title: versionTitle, action: #selector(installUpdate), keyEquivalent: "")
         versionItem.target = self
         menu.addItem(versionItem)
         menu.addItem(.separator())
@@ -208,6 +242,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             item.isEnabled = !busy
         }
         startStopItem.isEnabled = !busy
+        if updating {
+            versionItem.title = "Установка обновления…"
+        } else if let release = availableRelease {
+            versionItem.title = "Версия \(currentVersion) — обновить до \(displayVersion(release.tagName))"
+        } else {
+            versionItem.title = versionTitle
+        }
+        versionItem.isEnabled = availableRelease != nil && !busy && !testing && !updating
         if testing {
             let progress = readState(from: dataRoot.appendingPathComponent("strategy-test-progress"))
             if cancellingTest {
@@ -355,6 +397,90 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private var versionTitle: String {
         "Версия \(currentVersion)"
+    }
+
+    private func displayVersion(_ version: String) -> String {
+        version.first == "v" || version.first == "V" ? String(version.dropFirst()) : version
+    }
+
+    // A tag may carry a suffix such as v2.0.1-beta while the bundle only ever
+    // holds the numeric part, so compare against that.
+    private func bundledVersion(_ releaseVersion: String) -> String {
+        let shown = displayVersion(releaseVersion)
+        return shown.split(separator: "-", maxSplits: 1).first.map(String.init) ?? shown
+    }
+
+    private func isNewer(_ candidate: String, than installed: String) -> Bool {
+        bundledVersion(candidate).compare(displayVersion(installed),
+            options: [.numeric, .caseInsensitive]) == .orderedDescending
+    }
+
+    private func checkForUpdate() {
+        if checkingForUpdate || updating || busy || testing { return }
+        checkingForUpdate = true
+        let url = URL(string: releaseURL.absoluteString + "?per_page=1")!
+        var request = URLRequest(url: url, timeoutInterval: 12)
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        request.setValue("zapret-mac", forHTTPHeaderField: "User-Agent")
+        URLSession.shared.dataTask(with: request) { [weak self] data, response, _ in
+            guard let self else { return }
+            var release: GitHubRelease?
+            var completed = false
+            if let response = response as? HTTPURLResponse, response.statusCode == 200,
+               let data, let decoded = try? JSONDecoder().decode([GitHubRelease].self, from: data),
+               let latest = decoded.first {
+                completed = true
+                if latest.assets.contains(where: { $0.name == self.releaseAssetName }),
+                   self.isNewer(latest.tagName, than: self.currentVersion) {
+                    release = latest
+                }
+            }
+            DispatchQueue.main.async {
+                self.checkingForUpdate = false
+                if completed { self.availableRelease = release }
+                self.refreshMenu()
+            }
+        }.resume()
+    }
+
+    // Hands the release tag to the service and lets it do the downloading:
+    // see update-app.sh for why the privileged side refuses to trust an
+    // archive or a digest chosen by this process.
+    @objc private func installUpdate() {
+        guard !updating, !busy, !testing, let release = availableRelease else { return }
+        updating = true
+        refreshMenu()
+        let wasRunning = isRunning()
+        let connection = NSXPCConnection(machServiceName: ServiceControl.name, options: .privileged)
+        connection.remoteObjectInterface = NSXPCInterface(with: ZapretServiceControl.self)
+        connection.resume()
+        let failed: (String) -> Void = { [weak self] message in
+            connection.invalidate()
+            DispatchQueue.main.async {
+                self?.updating = false
+                self?.refreshMenu()
+                self?.showError(message)
+            }
+        }
+        guard let proxy = connection.remoteObjectProxyWithErrorHandler({ error in
+            failed("Служба недоступна.\n" + error.localizedDescription)
+        }) as? ZapretServiceControl else {
+            failed("Служба недоступна.")
+            return
+        }
+        proxy.installUpdate(tag: release.tagName,
+                            appProcess: ProcessInfo.processInfo.processIdentifier,
+                            wasRunning: wasRunning) { status, output in
+            connection.invalidate()
+            if status == 0 {
+                // update-app.sh waits for this process to exit before it
+                // replaces the bundle, then reopens the new copy.
+                DispatchQueue.main.async { NSApp.terminate(nil) }
+            } else {
+                failed(output.isEmpty ? "Не удалось установить обновление." : output)
+            }
+        }
     }
 
     private func showPendingUpdateError() {
