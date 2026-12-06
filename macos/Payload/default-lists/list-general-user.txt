@@ -1,1 +1,3 @@
-domain.example.abc
+# Your own domains for the general strategy, one per line.
+# Lines starting with # are ignored, so the example below does nothing.
+#domain.example.abc

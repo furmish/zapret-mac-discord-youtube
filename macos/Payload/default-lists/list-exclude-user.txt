@@ -1,1 +1,3 @@
-domain.example.abc
+# Domains to leave alone, one per line.
+# Lines starting with # are ignored, so the example below does nothing.
+#domain.example.abc
