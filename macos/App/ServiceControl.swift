@@ -2,10 +2,15 @@ import Foundation
 import Security
 
 @objc protocol ZapretServiceControl {
+    func networkStatus(reply: @escaping (Int32) -> Void)
     func health(reply: @escaping (Bool) -> Void)
     func perform(_ operation: String, reply: @escaping (Int32, String) -> Void)
     func installUpdate(tag: String, appProcess: Int32, wasRunning: Bool,
                        reply: @escaping (Int32, String) -> Void)
+}
+
+enum NetworkStatus: Int32 {
+    case stopped, incomplete, active, unknown
 }
 
 enum ServiceOperation: String {
@@ -90,6 +95,39 @@ final class ServiceControl: NSObject, NSXPCListenerDelegate {
 extension ServiceControl: ZapretServiceControl {
     func health(reply: @escaping (Bool) -> Void) {
         reply(uid == FileManager.default.attributesOfConsoleOwner)
+    }
+
+    func networkStatus(reply: @escaping (Int32) -> Void) {
+        guard uid == FileManager.default.attributesOfConsoleOwner else {
+            reply(NetworkStatus.unknown.rawValue)
+            return
+        }
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/sh")
+        process.arguments = ["-c", """
+            /usr/bin/pgrep -x utunws >/dev/null || {
+                [ "$?" -eq 1 ] && exit 10
+                exit 12
+            }
+            /sbin/ifconfig utun50 2>/dev/null | /usr/bin/grep -q 'inet 10[.]77[.]0[.]1 --> 10[.]77[.]0[.]2' || exit 11
+            /sbin/pfctl -s info 2>/dev/null | /usr/bin/grep -q '^Status: Enabled' || exit 11
+            rules=$(/sbin/pfctl -a com.apple/zapret-macos -sr 2>/dev/null) || exit 11
+            for proto in tcp udp; do
+                printf '%s\n' "$rules" | /usr/bin/grep -Eq "route-to .*utun50.*proto $proto " || exit 11
+            done
+            """]
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        do {
+            try process.run()
+            process.waitUntilExit()
+            switch process.terminationStatus {
+            case 0: reply(NetworkStatus.active.rawValue)
+            case 10: reply(NetworkStatus.stopped.rawValue)
+            case 11: reply(NetworkStatus.incomplete.rawValue)
+            default: reply(NetworkStatus.unknown.rawValue)
+            }
+        } catch { reply(NetworkStatus.unknown.rawValue) }
     }
 
     func perform(_ operation: String, reply: @escaping (Int32, String) -> Void) {

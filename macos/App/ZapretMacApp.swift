@@ -55,6 +55,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let fileManager = FileManager.default
     private let menu = NSMenu()
     private var statusItem: NSStatusItem!
+    private let networkStatusItem = NSMenuItem(title: "Состояние — проверка…", action: nil, keyEquivalent: "")
+    private var statusConnection: NSXPCConnection?
+    private var nextStatusCheck = Date.distantPast
     private var startStopItem = NSMenuItem()
     private var testItem = NSMenuItem()
     private var versionItem = NSMenuItem()
@@ -145,11 +148,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func buildMenu() {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        statusItem.button?.image = statusIcon(running: false)
         statusItem.menu = menu
         menu.delegate = self
 
         startStopItem = NSMenuItem(title: "Запустить", action: #selector(toggleService), keyEquivalent: "")
         startStopItem.target = self
+        menu.addItem(networkStatusItem)
         menu.addItem(startStopItem)
 
         let strategyRoot = NSMenuItem(title: "Выбор стратегии", action: nil, keyEquivalent: "")
@@ -223,8 +228,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard statusItem != nil else { return }
         let running = isRunning()
         startStopItem.title = running ? "Остановить" : "Запустить"
-        statusItem.button?.image = statusIcon(running: running)
-        statusItem.button?.toolTip = running ? "ZapretMac запущен" : "ZapretMac остановлен"
+        checkNetworkStatus()
         let selectedStrategy = readState(from: dataRoot.appendingPathComponent("selected-strategy"))
         for item in strategyItems {
             item.state = item.representedObject as? String == selectedStrategy ? .on : .off
@@ -262,6 +266,42 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         testItem.isEnabled = testing ? !cancellingTest : !busy
 
+    }
+
+    private func checkNetworkStatus() {
+        guard statusConnection == nil, Date() >= nextStatusCheck else { return }
+        nextStatusCheck = Date(timeIntervalSinceNow: 3)
+        let connection = NSXPCConnection(machServiceName: ServiceControl.name, options: .privileged)
+        connection.remoteObjectInterface = NSXPCInterface(with: ZapretServiceControl.self)
+        statusConnection = connection
+
+        let finish: (NetworkStatus?) -> Void = { [weak self, weak connection] result in
+            DispatchQueue.main.async {
+                guard let self, let connection, self.statusConnection === connection else { return }
+                self.statusConnection = nil
+                connection.invalidate()
+                let description: String
+                switch result {
+                case .active: description = "перехват активен"
+                case .stopped: description = "служба отвечает, движок остановлен"
+                case .incomplete: description = "движок запущен, перехват не готов"
+                case .unknown: description = "служба отвечает, проверка не удалась"
+                case nil: description = "служба управления недоступна"
+                }
+                self.networkStatusItem.title = "Состояние — " + description
+                self.statusItem.button?.toolTip = self.networkStatusItem.title
+                self.statusItem.button?.image = self.statusIcon(running: result == .active)
+            }
+        }
+
+        connection.resume()
+        guard let proxy = connection.remoteObjectProxyWithErrorHandler({ _ in finish(nil) })
+                as? ZapretServiceControl else {
+            finish(nil)
+            return
+        }
+        proxy.networkStatus { finish(NetworkStatus(rawValue: $0) ?? .unknown) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { finish(nil) }
     }
 
     private func statusIcon(running: Bool) -> NSImage {
