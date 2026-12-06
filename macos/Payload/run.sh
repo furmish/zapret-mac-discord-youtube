@@ -139,12 +139,17 @@ fi
 
 PF_TCP="80,443,2053,2083,2087,2096,8443,$(printf '%s' "$GAME_TCP" | tr '-' ':')"
 PF_UDP="443,19294:19344,50000:50100,$(printf '%s' "$GAME_UDP" | tr '-' ':')"
+# Intercept traffic owned by real login accounts only. "> root" also matched
+# system daemons on UIDs 1-499, such as mDNSResponder and networkd, which are
+# never the target of a bypass strategy. Reinjection does not rely on this
+# clause: the engine writes frames through BPF and its own raw sends, neither
+# of which is evaluated against this anchor.
 write_rules() {
     family=$1
     peer=$2
     printf '%s\n' \
-      "pass out quick route-to (utun50 $peer) $family proto tcp from any to any port {$PF_TCP} user { >root } no state" \
-      "pass out quick route-to (utun50 $peer) $family proto udp from any to any port {$PF_UDP} user { >root } no state"
+      "pass out quick route-to (utun50 $peer) $family proto tcp from any to any port {$PF_TCP} user { >= 500 } no state" \
+      "pass out quick route-to (utun50 $peer) $family proto udp from any to any port {$PF_UDP} user { >= 500 } no state"
 }
 if [ -n "$GATEWAY6_MAC" ]; then
     /sbin/ifconfig utun50 inet6 fd77:7a70:7265::1 fd77:7a70:7265::2 prefixlen 128 alias
