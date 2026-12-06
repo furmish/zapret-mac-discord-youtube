@@ -51,15 +51,24 @@ static uint8_t gateway6_mac[ETHER_ADDR_LEN];
 static bool parse_mac(const char *text, uint8_t mac[ETHER_ADDR_LEN])
 {
 	unsigned int value[ETHER_ADDR_LEN];
-	if (!text || sscanf(text, "%x:%x:%x:%x:%x:%x", &value[0], &value[1], &value[2],
-		&value[3], &value[4], &value[5]) != ETHER_ADDR_LEN)
+	char tail;
+	// %n reports where the address ended so a trailing garbage check is
+	// possible; %c then has to find end of string.
+	int consumed = 0;
+	if (!text || sscanf(text, "%x:%x:%x:%x:%x:%x%n", &value[0], &value[1], &value[2],
+		&value[3], &value[4], &value[5], &consumed) != ETHER_ADDR_LEN)
 		return false;
+	if (sscanf(text + consumed, "%c", &tail) == 1) return false;
+	uint8_t all_zero = 0;
 	for (size_t i = 0; i < ETHER_ADDR_LEN; i++)
 	{
 		if (value[i] > 255) return false;
 		mac[i] = (uint8_t)value[i];
+		all_zero |= mac[i];
 	}
-	return true;
+	// A zero destination is never a usable next hop and would point at a
+	// silently discarded frame rather than the gateway.
+	return all_zero != 0;
 }
 
 static bool get_interface_mac(const char *ifname, uint8_t mac[ETHER_ADDR_LEN])
