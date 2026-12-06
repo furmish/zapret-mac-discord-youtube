@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import ServiceManagement
 
 struct Strategy {
     let id: String
@@ -96,6 +97,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         }
         buildMenu()
+        registerLoginItemIfNeeded()
         refreshMenu()
         showPendingUpdateError()
         let refreshTimer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
@@ -108,6 +110,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         checkForUpdate()
         updateTimer = Timer.scheduledTimer(withTimeInterval: 3600, repeats: true) { [weak self] _ in
             self?.checkForUpdate()
+        }
+    }
+
+    private func registerLoginItemIfNeeded() {
+        let installedPath = "/Library/ZapretMac/ZapretMac.app"
+        guard Bundle.main.bundleURL.resolvingSymlinksInPath().path == installedPath else { return }
+
+        let defaults = UserDefaults.standard
+        let key = "didRegisterLoginItem"
+        guard !defaults.bool(forKey: key) else { return }
+
+        let service = SMAppService.mainApp
+        do {
+            switch service.status {
+            case .notRegistered:
+                try service.register()
+            case .enabled, .requiresApproval:
+                break
+            case .notFound:
+                return
+            @unknown default:
+                return
+            }
+            // Respect later changes made in System Settings.
+            defaults.set(true, forKey: key)
+        } catch {
+            if service.status == .requiresApproval {
+                defaults.set(true, forKey: key)
+            } else {
+                NSLog("ZapretMac login item registration failed: %@", error.localizedDescription)
+            }
         }
     }
 
