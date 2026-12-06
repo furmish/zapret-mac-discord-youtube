@@ -30,10 +30,10 @@ jobs:
           name: ZapretMac-macOS-universal
           path: dist/ZapretMac-macOS-universal.zip
           if-no-files-found: error
-      # The README tells users to install from this archive, so it has to
+      # The README tells users to install from this package, so it has to
       # reach the release alongside the bare app.
       - uses: actions/upload-artifact@v4
         with:
           name: ZapretMac-Installer
-          path: dist/ZapretMac-*-Installer.zip
+          path: dist/ZapretMac-*.pkg
           if-no-files-found: error

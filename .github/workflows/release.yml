@@ -74,7 +74,7 @@ jobs:
 
           gh release create "${{ inputs.tag }}" \
             artifact/ZapretMac-macOS-universal.zip \
-            artifact/ZapretMac-*-Installer.zip \
+            "artifact/ZapretMac-$APP_VERSION.pkg" \
             --repo "${{ github.repository }}" \
             --title "${{ inputs.tag }}" \
             --generate-notes

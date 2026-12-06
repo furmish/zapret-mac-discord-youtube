@@ -1,0 +1,24 @@
+#!/bin/sh
+set -eu
+
+if [ "${3:-}" != "/" ]; then
+    printf '%s\n' 'Install ZapretMac on the current macOS startup volume.' >&2
+    exit 1
+fi
+
+macos_version=$(/usr/bin/sw_vers -productVersion)
+if [ "${macos_version%%.*}" -lt 14 ]; then
+    printf '%s\n' 'ZapretMac requires macOS 14 or later.' >&2
+    exit 1
+fi
+
+scripts=$(CDPATH= cd -- "$(dirname "$0")" && pwd)
+console_uid=$(/usr/bin/stat -f %u /dev/console)
+SUDO_UID="$console_uid" /bin/sh "$scripts/install-zapretmac"
+
+# The privileged installation has already succeeded. Opening the menu is
+# best effort so a session ending here does not mark the package as failed.
+if ! /bin/launchctl asuser "$console_uid" /usr/bin/sudo -u "#$console_uid" -H \
+    /usr/bin/open /Library/ZapretMac/ZapretMac.app; then
+    printf '%s\n' 'ZapretMac is installed. Open it from /Library/ZapretMac.' >&2
+fi

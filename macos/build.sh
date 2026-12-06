@@ -34,11 +34,16 @@ SIGN_IDENTITY=${ZAPRET_SIGN_IDENTITY:--}
 /usr/bin/codesign --force --options runtime --sign "$SIGN_IDENTITY" "$APP"
 /bin/rm -f "$DIST/ZapretMac-macOS-universal.zip"
 /usr/bin/ditto -c -k --sequesterRsrc --keepParent "$APP" "$DIST/ZapretMac-macOS-universal.zip"
-INSTALLER="$BUILD/ZapretMac-Installer"
-/bin/mkdir -p "$INSTALLER"
-/usr/bin/ditto "$APP" "$INSTALLER/ZapretMac.app"
-/bin/cp "$ROOT/LICENSE" "$INSTALLER/LICENSE"
-/usr/bin/install -m 755 "$ROOT/macos/Install ZapretMac.command" "$INSTALLER/Install ZapretMac.command"
-/usr/bin/ditto -c -k --sequesterRsrc --keepParent "$INSTALLER" "$DIST/ZapretMac-$VERSION-Installer.zip"
+PACKAGE_SCRIPTS="$BUILD/package-scripts"
+/bin/mkdir -p "$PACKAGE_SCRIPTS"
+/usr/bin/ditto "$APP" "$PACKAGE_SCRIPTS/ZapretMac.app"
+/usr/bin/install -m 755 "$ROOT/macos/Install ZapretMac.command" "$PACKAGE_SCRIPTS/install-zapretmac"
+/usr/bin/install -m 755 "$ROOT/macos/Package/postinstall" "$PACKAGE_SCRIPTS/postinstall"
+set -- --nopayload --scripts "$PACKAGE_SCRIPTS" \
+    --identifier io.github.flowseal.zapretmac.installer --version "$VERSION"
+if [ -n "${ZAPRET_INSTALLER_SIGN_IDENTITY:-}" ]; then
+    set -- "$@" --sign "$ZAPRET_INSTALLER_SIGN_IDENTITY"
+fi
+/usr/bin/pkgbuild "$@" "$DIST/ZapretMac-$VERSION.pkg"
 /usr/bin/file "$MACOS/ZapretMac" "$RESOURCES/Payload/bin/utunws"
 /usr/bin/codesign --verify --deep --strict "$APP"

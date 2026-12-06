@@ -618,7 +618,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         connection.resume()
         let proxy = connection.remoteObjectProxyWithErrorHandler { error in
             connection.invalidate()
-            DispatchQueue.main.async { finish("Служба недоступна. Проверьте установку через Install ZapretMac.command.\n" + error.localizedDescription) }
+            DispatchQueue.main.async { finish("Служба недоступна. Проверьте, что ZapretMac установлен через пакет .pkg.\n" + error.localizedDescription) }
         } as? ZapretServiceControl
         guard let proxy else { connection.invalidate(); finish("Служба недоступна."); return }
         proxy.perform(operation.rawValue) { status, output in
