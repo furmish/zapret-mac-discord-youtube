@@ -102,6 +102,19 @@ case "$GAME_MODE" in udp|all) GAME_UDP=$(/bin/sh "$BASE/game-ports.sh" "$DATA_RO
 /bin/sh "$BASE/render-profile.sh" "$BASE" "$RUNTIME_LISTS" "$IPSET" "$STRATEGY" "$WS_MODE" "$GAME_TCP" "$GAME_UDP" > /var/run/zapret-macos.conf
 
 
+# Both logs only grow, and every strategy change restarts the engine, so
+# drop the oldest history once a log gets large. Rewrite each file in
+# place: launchd holds an append descriptor on zapret.log, and replacing
+# the file would send its later writes to an unlinked inode.
+for LOG in "$BASE/engine.log" "$BASE/zapret.log"; do
+    SIZE=$(/usr/bin/stat -f %z "$LOG" 2>/dev/null || echo 0)
+    if [ "$SIZE" -gt 1048576 ]; then
+        TAIL=$(/usr/bin/tail -c 262144 "$LOG" 2>/dev/null) &&
+            printf '%s\n' "$TAIL" > "$LOG"
+    fi
+done
+unset TAIL
+
 export ZAPRET_IFACE="$PHYSICAL_IFACE"
 export ZAPRET_GATEWAY_MAC="$GATEWAY_MAC"
 export ZAPRET_GATEWAY6_MAC="$GATEWAY6_MAC"
