@@ -9,9 +9,6 @@ BASE='/Library/Application Support/ZapretMac'
 REPORT="$DATA_ROOT/strategy-test.txt"
 PROGRESS="$DATA_ROOT/strategy-test-progress"
 CANCEL="$DATA_ROOT/strategy-test-cancel"
-TMP=$(/usr/bin/mktemp -d /tmp/zapret-strategy-test.XXXXXX)
-ORIGINAL_STRATEGY=$(/usr/bin/tr -d '[:space:]' <"$DATA_ROOT/selected-strategy" 2>/dev/null || true)
-ORIGINAL_IPSET=$(/usr/bin/tr -d '[:space:]' <"$DATA_ROOT/ipset-mode" 2>/dev/null || true)
 ORIGINAL_RUNNING=0
 INSTALLED=0
 CANCELLED=0
@@ -24,13 +21,31 @@ case "$TEST_UID:$TEST_GID" in
     *[!0-9:]*|:|*:|:*) exit 1 ;;
 esac
 
+if [ "$TEST_UID" -eq 0 ]; then exit 1; fi
+
+run_user() {
+    /usr/bin/sudo -u "#$TEST_UID" -H "$@"
+}
+
+write_user_file() {
+    run_user /usr/bin/tee "$1" >/dev/null
+}
+
+append_report() {
+    run_user /usr/bin/tee -a "$REPORT" >/dev/null
+}
+
+ORIGINAL_STRATEGY=$(run_user /bin/cat "$DATA_ROOT/selected-strategy" 2>/dev/null | /usr/bin/tr -d '[:space:]' || true)
+ORIGINAL_IPSET=$(run_user /bin/cat "$DATA_ROOT/ipset-mode" 2>/dev/null | /usr/bin/tr -d '[:space:]' || true)
+TMP=$(/usr/bin/mktemp -d /tmp/zapret-strategy-test.XXXXXX) || exit 1
+
 if /usr/bin/pgrep -x utunws >/dev/null 2>&1; then ORIGINAL_RUNNING=1; fi
 
 restore() {
     trap - EXIT INT TERM HUP
     set_progress 'Восстановление настроек'
-    printf '%s\n' "$ORIGINAL_STRATEGY" >"$DATA_ROOT/selected-strategy"
-    printf '%s\n' "$ORIGINAL_IPSET" >"$DATA_ROOT/ipset-mode"
+    printf '%s\n' "$ORIGINAL_STRATEGY" | write_user_file "$DATA_ROOT/selected-strategy"
+    printf '%s\n' "$ORIGINAL_IPSET" | write_user_file "$DATA_ROOT/ipset-mode"
     if [ "$ORIGINAL_RUNNING" -eq 1 ]; then
         if [ "$INSTALLED" -eq 1 ]; then
             "$BASE/restart.sh" >/dev/null 2>&1 || true
@@ -40,21 +55,14 @@ restore() {
     else
         "$SOURCE/stop.sh" >/dev/null 2>&1 || true
     fi
-    /usr/sbin/chown "$TEST_UID:$TEST_GID" "$REPORT" 2>/dev/null || true
-    /bin/chmod 644 "$REPORT" 2>/dev/null || true
-    /bin/rm -f "$PROGRESS" "$CANCEL"
+    run_user /bin/rm -f "$PROGRESS" "$CANCEL"
     /bin/rm -rf "$TMP"
 }
 
 trap restore EXIT INT TERM HUP
 
-run_user() {
-    /usr/bin/sudo -u "#$TEST_UID" -H "$@"
-}
-
 set_progress() {
-    printf '%s\n' "$1" >"$PROGRESS"
-    /usr/sbin/chown "$TEST_UID:$TEST_GID" "$PROGRESS" 2>/dev/null || true
+    printf '%s\n' "$1" | write_user_file "$PROGRESS"
 }
 
 cancel_requested() {
@@ -193,8 +201,8 @@ wait_for_engine() {
 start_strategy() {
     STRATEGY=$1
     OLD_PID=$(/usr/bin/pgrep -x utunws 2>/dev/null | /usr/bin/head -1)
-    printf '%s\n' "$STRATEGY" >"$DATA_ROOT/selected-strategy"
-    printf 'any\n' >"$DATA_ROOT/ipset-mode"
+    printf '%s\n' "$STRATEGY" | write_user_file "$DATA_ROOT/selected-strategy" || return 1
+    printf 'any\n' | write_user_file "$DATA_ROOT/ipset-mode" || return 1
     if [ "$INSTALLED" -eq 0 ]; then
         if ! "$SOURCE/install.sh" "$SOURCE" "$DATA_ROOT" >"$TMP/install.log" 2>&1; then return 1; fi
         INSTALLED=1
@@ -214,7 +222,7 @@ i.ytimg.com
 redirector.googlevideo.com
 www.gstatic.com'
 
-: >"$REPORT"
+write_user_file "$REPORT" </dev/null || exit 1
 set_progress 'Подготовка'
 "$SOURCE/stop.sh" >/dev/null 2>&1 || true
 INDEX=0
@@ -226,7 +234,7 @@ $TARGETS
 EOF
 wait
 if cancel_requested; then
-    printf 'Остановлено\n' >>"$REPORT"
+    printf 'Остановлено\n' | append_report
     exit 0
 fi
 
@@ -248,7 +256,7 @@ if [ -s "$TMP/tls13" ]; then TLS13=1; fi
     /bin/date '+%Y-%m-%d %H:%M:%S %z'
     if [ "$TLS13" -eq 1 ]; then printf 'TLS1.3: yes\n'; else printf 'TLS1.3: no\n'; fi
     printf '\nIP:\n'
-} >>"$REPORT"
+} | append_report
 
 INDEX=0
 printf '%s\n' "$TARGETS" | while IFS= read -r HOST; do
@@ -262,10 +270,10 @@ printf '%s\n' "$TARGETS" | while IFS= read -r HOST; do
         CONNECT=$2
         IP=$3
         if [ "$RANK" -eq 0 ]; then STATE='ok'; else STATE='tcp'; fi
-        printf '%-30s %-15s %s\n' "$HOST" "$IP" "$STATE" >>"$REPORT"
+        printf '%-30s %-15s %s\n' "$HOST" "$IP" "$STATE" | append_report
         printf '1\n' >"$TMP/available-$INDEX"
     else
-        printf '%-30s -\n' "$HOST" >>"$REPORT"
+        printf '%-30s -\n' "$HOST" | append_report
     fi
 done
 AVAILABLE_COUNT=$(/bin/ls "$TMP"/available-* 2>/dev/null | /usr/bin/wc -l | /usr/bin/tr -d ' ')
@@ -276,10 +284,10 @@ BEST_NAMES=''
 STRATEGY_NUMBER=0
 STRATEGY_TOTAL=$(/usr/bin/wc -l <"$SOURCE/strategies.tsv" | /usr/bin/tr -d ' ')
 MAX_TOTAL=$((AVAILABLE_COUNT * (3 + TLS13)))
-printf '\n%-34s %7s %7s %7s %7s %7s %15s\n' 'Strategy' 'Score' 'Ping' 'HTTP' 'TLS1.2' 'TLS1.3' 'YouTube TLS1.2' >>"$REPORT"
+printf '\n%-34s %7s %7s %7s %7s %7s %15s\n' 'Strategy' 'Score' 'Ping' 'HTTP' 'TLS1.2' 'TLS1.3' 'YouTube TLS1.2' | append_report
 TAB=$(printf '\t')
 if [ "$AVAILABLE_COUNT" -eq 0 ]; then
-    printf 'Нет доступных IP\n' >>"$REPORT"
+    printf 'Нет доступных IP\n' | append_report
 fi
 while IFS="$TAB" read -r STRATEGY_ID STRATEGY_NAME; do
     [ -n "$STRATEGY_ID" ] || continue
@@ -291,7 +299,7 @@ while IFS="$TAB" read -r STRATEGY_ID STRATEGY_NAME; do
     /bin/mkdir -p "$RESULT_DIR"
     if ! start_strategy "$STRATEGY_ID"; then
         if cancel_requested; then CANCELLED=1; break; fi
-        printf '%-34s %s\n' "$STRATEGY_NAME" 'ошибка запуска' >>"$REPORT"
+        printf '%-34s %s\n' "$STRATEGY_NAME" 'ошибка запуска' | append_report
         continue
     fi
     INDEX=0
@@ -336,7 +344,7 @@ EOF
 $TARGETS
 EOF
     if [ "$TLS13" -eq 1 ]; then TLS13_TEXT="$TLS13_OK/$AVAILABLE_COUNT"; else TLS13_TEXT='-'; fi
-    printf '%-34s %7s %7s %7s %7s %7s %15s\n' "$STRATEGY_NAME" "$SCORE/$TOTAL" "$PING_OK/$AVAILABLE_COUNT" "$HTTP_OK/$AVAILABLE_COUNT" "$TLS12_OK/$AVAILABLE_COUNT" "$TLS13_TEXT" "$YOUTUBE_TLS12" >>"$REPORT"
+    printf '%-34s %7s %7s %7s %7s %7s %15s\n' "$STRATEGY_NAME" "$SCORE/$TOTAL" "$PING_OK/$AVAILABLE_COUNT" "$HTTP_OK/$AVAILABLE_COUNT" "$TLS12_OK/$AVAILABLE_COUNT" "$TLS13_TEXT" "$YOUTUBE_TLS12" | append_report
     if [ "$SCORE" -gt "$BEST_SCORE" ] || { [ "$SCORE" -eq "$BEST_SCORE" ] && [ "$TLS_SCORE" -gt "$BEST_TLS" ]; }; then
         BEST_SCORE=$SCORE
         BEST_TLS=$TLS_SCORE
@@ -347,10 +355,10 @@ EOF
 done <"$SOURCE/strategies.tsv"
 
 if [ "$CANCELLED" -eq 1 ] || cancel_requested; then
-    printf '\nОстановлено\n' >>"$REPORT"
+    printf '\nОстановлено\n' | append_report
 elif [ "$BEST_SCORE" -ge 0 ]; then
-    printf '\nЛучшая: %s (%s/%s)\n' "$BEST_NAMES" "$BEST_SCORE" "$MAX_TOTAL" >>"$REPORT"
+    printf '\nЛучшая: %s (%s/%s)\n' "$BEST_NAMES" "$BEST_SCORE" "$MAX_TOTAL" | append_report
 else
-    printf '\nЛучшая: не определена\n' >>"$REPORT"
+    printf '\nЛучшая: не определена\n' | append_report
 fi
 printf 'Готово\n'

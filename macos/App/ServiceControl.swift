@@ -1,0 +1,127 @@
+import Foundation
+
+@objc protocol ZapretServiceControl {
+    func health(reply: @escaping (Bool) -> Void)
+    func perform(_ operation: String, reply: @escaping (Int32, String) -> Void)
+}
+
+enum ServiceOperation: String {
+    case start, stop, restart, test
+
+    var script: String {
+        switch self {
+        case .start: return "install.sh"
+        case .stop: return "stop.sh"
+        case .restart: return "restart.sh"
+        case .test: return "test-strategies.sh"
+        }
+    }
+}
+
+final class ServiceControl: NSObject, NSXPCListenerDelegate {
+    static let name = "io.github.flowseal.zapretmac.control"
+    private static let installedPayload = "/Library/ZapretMac/ZapretMac.app/Contents/Resources/Payload"
+    private static let operations = DispatchQueue(label: name)
+    private let uid: uid_t
+
+    private init(uid: uid_t) { self.uid = uid }
+
+    static func runDaemon(for uid: uid_t) {
+        guard getuid() == 0, uid != 0, protectedPayload(installedPayload) else { exit(1) }
+        let listener = NSXPCListener(machServiceName: name)
+        let delegate = ServiceControl(uid: uid)
+        listener.delegate = delegate
+        listener.resume()
+        withExtendedLifetime((listener, delegate)) { dispatchMain() }
+    }
+
+    static func checkInstalledService() {
+        let connection = NSXPCConnection(machServiceName: name, options: .privileged)
+        connection.remoteObjectInterface = NSXPCInterface(with: ZapretServiceControl.self)
+        connection.resume()
+        let proxy = connection.remoteObjectProxyWithErrorHandler { error in
+            FileHandle.standardError.write(Data(error.localizedDescription.utf8))
+            exit(1)
+        } as? ZapretServiceControl
+        guard let proxy else { exit(1) }
+        proxy.health { ready in exit(ready ? 0 : 1) }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 5) { exit(1) }
+        withExtendedLifetime(connection) { dispatchMain() }
+    }
+
+    func listener(_ listener: NSXPCListener, shouldAcceptNewConnection connection: NSXPCConnection) -> Bool {
+        guard connection.effectiveUserIdentifier == uid, uid == FileManager.default.attributesOfConsoleOwner else { return false }
+        connection.exportedInterface = NSXPCInterface(with: ZapretServiceControl.self)
+        connection.exportedObject = ServiceControl(uid: uid)
+        connection.resume()
+        return true
+    }
+}
+
+extension ServiceControl: ZapretServiceControl {
+    func health(reply: @escaping (Bool) -> Void) {
+        reply(uid == FileManager.default.attributesOfConsoleOwner)
+    }
+
+    func perform(_ operation: String, reply: @escaping (Int32, String) -> Void) {
+        guard let command = ServiceOperation(rawValue: operation) else {
+            reply(1, "Неизвестная команда службы.")
+            return
+        }
+        Self.operations.async {
+            guard self.uid == FileManager.default.attributesOfConsoleOwner,
+                  let account = getpwuid(self.uid), let home = account.pointee.pw_dir else {
+                reply(1, "Активный пользователь изменился.")
+                return
+            }
+            let dataRoot = String(cString: home) + "/Library/Application Support/ZapretMac"
+            let payload = Self.installedPayload
+            guard Self.protectedPayload(payload) else {
+                reply(1, "Службе нужен защищённый каталог приложения, принадлежащий root.")
+                return
+            }
+            var arguments = [payload + "/" + command.script]
+            if command == .start || command == .test { arguments += [payload, dataRoot] }
+            if command == .test { arguments += [String(self.uid), String(account.pointee.pw_gid)] }
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/bin/sh")
+            process.arguments = arguments
+            process.currentDirectoryURL = URL(fileURLWithPath: "/")
+            process.environment = ["PATH": "/usr/bin:/bin:/usr/sbin:/sbin"]
+            let output = Pipe()
+            process.standardOutput = output
+            process.standardError = output
+            do {
+                try process.run()
+                let result = output.fileHandleForReading.readDataToEndOfFile()
+                process.waitUntilExit()
+                reply(process.terminationStatus, String(decoding: result, as: UTF8.self))
+            } catch { reply(1, error.localizedDescription) }
+        }
+    }
+
+    static func protectedPayload(_ path: String) -> Bool {
+        func protected(_ path: String) -> Bool {
+            var info = stat()
+            guard lstat(path, &info) == 0 else { return false }
+            let type = info.st_mode & S_IFMT
+            return info.st_uid == 0 && info.st_mode & 0o022 == 0 && (type == S_IFDIR || type == S_IFREG)
+        }
+        var parent = URL(fileURLWithPath: path)
+        while parent.path != "/" {
+            guard protected(parent.path) else { return false }
+            parent.deleteLastPathComponent()
+        }
+        var failed = false
+        guard let files = FileManager.default.enumerator(at: URL(fileURLWithPath: path),
+                includingPropertiesForKeys: nil, errorHandler: { _, _ in failed = true; return false }) else { return false }
+        for case let file as URL in files where !protected(file.path) { return false }
+        return !failed
+    }
+}
+
+private extension FileManager {
+    var attributesOfConsoleOwner: uid_t? {
+        (try? attributesOfItem(atPath: "/dev/console")[.ownerAccountID] as? NSNumber)?.uint32Value
+    }
+}
