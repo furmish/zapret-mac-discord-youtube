@@ -16,9 +16,19 @@ scripts=$(CDPATH= cd -- "$(dirname "$0")" && pwd)
 console_uid=$(/usr/bin/stat -f %u /dev/console)
 SUDO_UID="$console_uid" /bin/sh "$scripts/install-zapretmac"
 
+installed_app=/Library/ZapretMac/ZapretMac.app
+applications_link=/Applications/ZapretMac.app
+if [ "$(/usr/bin/readlink "$applications_link" 2>/dev/null || true)" != "$installed_app" ]; then
+    if [ -e "$applications_link" ] || [ -L "$applications_link" ]; then
+        printf '%s\n' 'An item named ZapretMac.app already exists in Applications. The installed ZapretMac is in /Library/ZapretMac.' >&2
+    elif ! /bin/ln -sh "$installed_app" "$applications_link"; then
+        printf '%s\n' 'ZapretMac is installed. Could not add its shortcut to Applications.' >&2
+    fi
+fi
+
 # The privileged installation has already succeeded. Opening the menu is
 # best effort so a session ending here does not mark the package as failed.
 if ! /bin/launchctl asuser "$console_uid" /usr/bin/sudo -u "#$console_uid" -H \
-    /usr/bin/open /Library/ZapretMac/ZapretMac.app; then
+    /usr/bin/open "$installed_app"; then
     printf '%s\n' 'ZapretMac is installed. Open it from /Library/ZapretMac.' >&2
 fi
