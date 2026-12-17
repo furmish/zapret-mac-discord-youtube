@@ -148,7 +148,7 @@ void macsend_cleanup(void)
 
 bool macsend_packet(sa_family_t family, const void *packet, size_t length)
 {
-	if (bpf_fd < 0 || !packet || !length || length > 65535)
+	if (bpf_fd < 0 || !packet || !length)
 	{
 		errno = EINVAL;
 		return false;
@@ -158,10 +158,16 @@ bool macsend_packet(sa_family_t family, const void *packet, size_t length)
 		errno = EAFNOSUPPORT;
 		return false;
 	}
+	// An IPv6 packet can be 40 bytes longer than an IPv4 one.
+	if (length > (family == AF_INET6 ? 65575 : 65535))
+	{
+		errno = EINVAL;
+		return false;
+	}
 	// Static rather than automatic: a 64K frame would be most of the 512K
 	// stack of a non-main thread. Every caller runs on the single packet
 	// processing path, so one shared buffer is enough.
-	static uint8_t frame[ETHER_HDR_LEN + 65535];
+	static uint8_t frame[ETHER_HDR_LEN + 65575];
 	struct ether_header *ethernet = (struct ether_header *)frame;
 	memcpy(ethernet->ether_dhost, family == AF_INET6 ? gateway6_mac : gateway4_mac, ETHER_ADDR_LEN);
 	memcpy(ethernet->ether_shost, source_mac, ETHER_ADDR_LEN);

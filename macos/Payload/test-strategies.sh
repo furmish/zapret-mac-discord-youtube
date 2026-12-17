@@ -9,6 +9,7 @@ BASE='/Library/Application Support/ZapretMac'
 REPORT="$DATA_ROOT/strategy-test.txt"
 PROGRESS="$DATA_ROOT/strategy-test-progress"
 CANCEL="$DATA_ROOT/strategy-test-cancel"
+RANKING="$DATA_ROOT/strategy-ranking.txt"
 ORIGINAL_RUNNING=0
 INSTALLED=0
 CANCELLED=0
@@ -132,6 +133,12 @@ discover_target() {
     if /bin/ls "$DIR"/probe-* >/dev/null 2>&1; then
         /bin/cat "$DIR"/probe-* | /usr/bin/sort -t "$(printf '\t')" -k1,1n -k2,2n >"$DIR/ranked"
         LINE=$(/usr/bin/awk -F "$(printf '\t')" '$1 < 2 { print; exit }' "$DIR/ranked")
+        if [ -z "$LINE" ]; then
+            # Прямого коннекта нет (SYN режут), но адрес есть: берём лучший
+            # из разрешённых, чтобы стратегия проверялась и на такой цели,
+            # а не выпадала из теста целиком.
+            LINE=$(/usr/bin/awk -F "$(printf '\t')" 'NR == 1 { print }' "$DIR/ranked")
+        fi
         if [ -n "$LINE" ]; then
             printf '%s\n' "$LINE" >"$TMP/selected-$INDEX"
         fi
@@ -154,9 +161,6 @@ curl_test() {
         tls12)
             TLS_ARGS='--tlsv1.2 --tls-max 1.2'
             ;;
-        tls13)
-            TLS_ARGS='--tlsv1.3 --tls-max 1.3'
-            ;;
     esac
     VALUE=$(run_user /usr/bin/curl --noproxy '*' --resolve "$HOST:$PORT:$IP" --connect-timeout 2 --max-time 4 --http1.1 $TLS_ARGS -sS -o /dev/null -w '%{http_code}\t%{time_total}' "$URL" 2>/dev/null)
     STATUS=$?
@@ -171,6 +175,34 @@ curl_test() {
     else
         printf 'FAIL\t%s\t%s\t%s\n' "$CODE" "$TIME" "$STATUS" >"$OUT"
     fi
+}
+
+# curl's macOS SecureTransport backend answers --tlsv1.3 with exit code 4
+# ("feature not built-in") even though it speaks TLS 1.3 when allowed.
+# Ask for a range up to TLS 1.3 and check the protocol curl actually
+# negotiated in its verbose output instead.
+tls13_test() {
+    HOST=$1
+    IP=$2
+    OUT=$3
+    ERR="$OUT.stderr"
+    VALUE=$(run_user /usr/bin/curl --noproxy '*' --resolve "$HOST:443:$IP" --connect-timeout 2 --max-time 4 \
+        --tlsv1.2 --tls-max 1.3 --http1.1 -v -sS -o /dev/null \
+        -w '%{http_code}\t%{time_total}' "https://$HOST/" 2>"$ERR")
+    STATUS=$?
+    OLD_IFS=$IFS
+    IFS="$(printf '\t')"
+    set -- $VALUE
+    IFS=$OLD_IFS
+    CODE=${1:-000}
+    TIME=${2:-0}
+    if [ "$STATUS" -eq 0 ] && [ "$CODE" != 000 ] &&
+       /usr/bin/grep -q 'SSL connection using TLSv1\.3' "$ERR" 2>/dev/null; then
+        printf 'OK\t%s\t%s\n' "$CODE" "$TIME" >"$OUT"
+    else
+        printf 'FAIL\t%s\t%s\t%s\n' "$CODE" "$TIME" "$STATUS" >"$OUT"
+    fi
+    /bin/rm -f "$ERR"
 }
 
 ping_test() {
@@ -223,6 +255,7 @@ redirector.googlevideo.com
 www.gstatic.com'
 
 write_user_file "$REPORT" </dev/null || exit 1
+run_user /bin/rm -f "$RANKING" 2>/dev/null || true
 set_progress 'Подготовка'
 "$SOURCE/stop.sh" >/dev/null 2>&1 || true
 INDEX=0
@@ -240,17 +273,18 @@ fi
 
 TLS13=0
 INDEX=0
-printf '%s\n' "$TARGETS" | while IFS= read -r HOST; do
+while IFS= read -r HOST; do
     INDEX=$((INDEX + 1))
-    if [ -s "$TMP/selected-$INDEX" ]; then
-        IP=$(/usr/bin/awk -F "$(printf '\t')" '{print $3}' "$TMP/selected-$INDEX")
-        run_user /usr/bin/curl --noproxy '*' --resolve "$HOST:443:$IP" --connect-timeout 2 --max-time 3 --tlsv1.3 --tls-max 1.3 --http1.1 -sS -o /dev/null "https://$HOST/" >/dev/null 2>&1
-        STATUS=$?
-        if [ "$STATUS" -ne 4 ]; then printf '1\n' >"$TMP/tls13"; fi
+    [ -s "$TMP/selected-$INDEX" ] || continue
+    IP=$(/usr/bin/awk -F "$(printf '\t')" '{print $3}' "$TMP/selected-$INDEX")
+    tls13_test "$HOST" "$IP" "$TMP/tls13-probe"
+    if [ "$(/usr/bin/awk -F "$(printf '\t')" '{print $1}' "$TMP/tls13-probe")" = OK ]; then
+        TLS13=1
         break
     fi
-done
-if [ -s "$TMP/tls13" ]; then TLS13=1; fi
+done <<EOF
+$TARGETS
+EOF
 
 {
     /bin/date '+%Y-%m-%d %H:%M:%S %z'
@@ -269,7 +303,11 @@ printf '%s\n' "$TARGETS" | while IFS= read -r HOST; do
         RANK=$1
         CONNECT=$2
         IP=$3
-        if [ "$RANK" -eq 0 ]; then STATE='ok'; else STATE='tcp'; fi
+        case "$RANK" in
+            0) STATE='ok' ;;
+            1) STATE='tcp' ;;
+            *) STATE='timeout' ;;
+        esac
         printf '%-30s %-15s %s\n' "$HOST" "$IP" "$STATE" | append_report
         printf '1\n' >"$TMP/available-$INDEX"
     else
@@ -284,7 +322,6 @@ BEST_NAMES=''
 STRATEGY_NUMBER=0
 STRATEGY_TOTAL=$(/usr/bin/wc -l <"$SOURCE/strategies.tsv" | /usr/bin/tr -d ' ')
 MAX_TOTAL=$((AVAILABLE_COUNT * (3 + TLS13)))
-printf '\n%-34s %7s %7s %7s %7s %7s %15s\n' 'Strategy' 'Score' 'Ping' 'HTTP' 'TLS1.2' 'TLS1.3' 'YouTube TLS1.2' | append_report
 TAB=$(printf '\t')
 if [ "$AVAILABLE_COUNT" -eq 0 ]; then
     printf 'Нет доступных IP\n' | append_report
@@ -299,7 +336,7 @@ while IFS="$TAB" read -r STRATEGY_ID STRATEGY_NAME; do
     /bin/mkdir -p "$RESULT_DIR"
     if ! start_strategy "$STRATEGY_ID"; then
         if cancel_requested; then CANCELLED=1; break; fi
-        printf '%-34s %s\n' "$STRATEGY_NAME" 'ошибка запуска' | append_report
+        printf '%-34s %s\n' "$STRATEGY_NAME" 'ошибка запуска' >>"$TMP/errors"
         continue
     fi
     INDEX=0
@@ -310,7 +347,7 @@ while IFS="$TAB" read -r STRATEGY_ID STRATEGY_NAME; do
         ping_test "$IP" "$RESULT_DIR/$INDEX-ping" &
         curl_test http "$HOST" "$IP" "$RESULT_DIR/$INDEX-http" &
         curl_test tls12 "$HOST" "$IP" "$RESULT_DIR/$INDEX-tls12" &
-        if [ "$TLS13" -eq 1 ]; then curl_test tls13 "$HOST" "$IP" "$RESULT_DIR/$INDEX-tls13" & fi
+        if [ "$TLS13" -eq 1 ]; then tls13_test "$HOST" "$IP" "$RESULT_DIR/$INDEX-tls13" & fi
     done <<EOF
 $TARGETS
 EOF
@@ -319,7 +356,6 @@ EOF
     SCORE=0
     TLS_SCORE=0
     TOTAL=0
-    YOUTUBE_TLS12=SKIP
     PING_OK=0
     HTTP_OK=0
     TLS12_OK=0
@@ -332,7 +368,6 @@ EOF
         PING=$(/usr/bin/awk -F "$TAB" '{print $1}' "$RESULT_DIR/$INDEX-ping")
         HTTP=$(/usr/bin/awk -F "$TAB" '{print $1}' "$RESULT_DIR/$INDEX-http")
         TLS12_RESULT=$(/usr/bin/awk -F "$TAB" '{print $1}' "$RESULT_DIR/$INDEX-tls12")
-        if [ "$HOST" = www.youtube.com ]; then YOUTUBE_TLS12=$TLS12_RESULT; fi
         TLS13_RESULT='N/A'
         if [ "$TLS13" -eq 1 ]; then TLS13_RESULT=$(/usr/bin/awk -F "$TAB" '{print $1}' "$RESULT_DIR/$INDEX-tls13"); fi
         TOTAL=$((TOTAL + 3 + TLS13))
@@ -344,7 +379,8 @@ EOF
 $TARGETS
 EOF
     if [ "$TLS13" -eq 1 ]; then TLS13_TEXT="$TLS13_OK/$AVAILABLE_COUNT"; else TLS13_TEXT='-'; fi
-    printf '%-34s %7s %7s %7s %7s %7s %15s\n' "$STRATEGY_NAME" "$SCORE/$TOTAL" "$PING_OK/$AVAILABLE_COUNT" "$HTTP_OK/$AVAILABLE_COUNT" "$TLS12_OK/$AVAILABLE_COUNT" "$TLS13_TEXT" "$YOUTUBE_TLS12" | append_report
+    ROW=$(printf '%-34s %7s %7s %7s %7s %7s' "$STRATEGY_NAME" "$SCORE/$TOTAL" "$PING_OK/$AVAILABLE_COUNT" "$HTTP_OK/$AVAILABLE_COUNT" "$TLS12_OK/$AVAILABLE_COUNT" "$TLS13_TEXT")
+    printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$SCORE" "$TLS_SCORE" "$STRATEGY_NUMBER" "$STRATEGY_ID" "$TOTAL" "$ROW" >>"$TMP/table"
     if [ "$SCORE" -gt "$BEST_SCORE" ] || { [ "$SCORE" -eq "$BEST_SCORE" ] && [ "$TLS_SCORE" -gt "$BEST_TLS" ]; }; then
         BEST_SCORE=$SCORE
         BEST_TLS=$TLS_SCORE
@@ -353,6 +389,21 @@ EOF
         BEST_NAMES="$BEST_NAMES, $STRATEGY_NAME"
     fi
 done <"$SOURCE/strategies.tsv"
+
+if [ -s "$TMP/table" ]; then
+    {
+        printf '\nРейтинг (от лучшей к худшей):\n'
+        printf '%-34s %7s %7s %7s %7s %7s\n' 'Strategy' 'Score' 'Ping' 'HTTP' 'TLS1.2' 'TLS1.3'
+        /usr/bin/sort -t "$TAB" -k1,1nr -k2,2nr -k3,3n "$TMP/table" | /usr/bin/cut -f6-
+    } | append_report
+    # Машиночитаемый порядок для меню приложения: id, score, total.
+    /usr/bin/sort -t "$TAB" -k1,1nr -k2,2nr -k3,3n "$TMP/table" |
+        /usr/bin/awk -F "$TAB" '{ print $4 "\t" $1 "\t" $5 }' |
+        write_user_file "$RANKING" || true
+fi
+if [ -s "$TMP/errors" ]; then
+    /usr/bin/cat "$TMP/errors" | append_report
+fi
 
 if [ "$CANCELLED" -eq 1 ] || cancel_requested; then
     printf '\nОстановлено\n' | append_report

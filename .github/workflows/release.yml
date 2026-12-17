@@ -62,19 +62,25 @@ jobs:
       - name: Create release
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
         run: |
+          case "$TAG" in
+            ''|*[!0-9A-Za-z.+_-]*) echo "Invalid release tag." >&2; exit 1 ;;
+          esac
           unzip -p artifact/ZapretMac-macOS-universal.zip ZapretMac.app/Contents/Info.plist > /tmp/ZapretMac-Info.plist
           APP_VERSION=$(python3 -c 'import plistlib; print(plistlib.load(open("/tmp/ZapretMac-Info.plist", "rb"))["CFBundleShortVersionString"])')
-          TAG_VERSION=$(printf '%s' '${{ inputs.tag }}' | sed -E 's/^[vV]//; s/-.*$//')
+          TAG_VERSION=$(printf '%s' "$TAG" | sed -E 's/^[vV]//; s/-.*$//')
 
           if [ "$APP_VERSION" != "$TAG_VERSION" ]; then
-            echo "App version $APP_VERSION does not match tag ${{ inputs.tag }}"
+            echo "App version $APP_VERSION does not match tag $TAG"
             exit 1
           fi
 
-          gh release create "${{ inputs.tag }}" \
+          SHA=$(git rev-parse HEAD)
+          gh release create "$TAG" \
             artifact/ZapretMac-macOS-universal.zip \
             "artifact/ZapretMac-$APP_VERSION.pkg" \
             --repo "${{ github.repository }}" \
-            --title "${{ inputs.tag }}" \
+            --target "$SHA" \
+            --title "$TAG" \
             --generate-notes

@@ -14,6 +14,10 @@ case "$DATA_ROOT" in
     *) exit 1 ;;
 esac
 
+log_warning() {
+    printf 'run.sh: %s\n' "$*" >>"$BASE/engine.log" 2>/dev/null || true
+}
+
 if [ -s "$KEEPINIT_FILE" ]; then
     /usr/sbin/sysctl -w net.inet.tcp.keepinit=7000 >/dev/null
 fi
@@ -53,6 +57,11 @@ case "$GATEWAY_MAC" in
     *:*:*:*:*:*) ;;
     *) exit 1 ;;
 esac
+SOURCE_MAC=$(/sbin/ifconfig "$PHYSICAL_IFACE" 2>/dev/null | /usr/bin/awk '/ether /{print $2; exit}')
+case "$SOURCE_MAC" in
+    *:*:*:*:*:*) ;;
+    *) exit 1 ;;
+esac
 
 gateway6_on_interface() {
     /sbin/route -n get -inet6 default 2>/dev/null | /usr/bin/awk -v iface="$PHYSICAL_IFACE" '
@@ -60,12 +69,19 @@ gateway6_on_interface() {
         /interface:/ {dev = $2}
         END {if (dev == iface) print gateway}'
 }
+gateway6_mac() {
+    [ -n "$GATEWAY6" ] || return 0
+    /usr/sbin/ndp -n "$GATEWAY6" 2>/dev/null | /usr/bin/awk -v iface="$PHYSICAL_IFACE" '
+        $3 == iface && $2 ~ /^([[:xdigit:]]{1,2}:){5}[[:xdigit:]]{1,2}$/ {print $2; exit}'
+}
 GATEWAY6=$(gateway6_on_interface)
 GATEWAY6_MAC=
 if [ -n "$GATEWAY6" ]; then
-    /sbin/ping6 -c 1 -W 1000 "$GATEWAY6" >/dev/null 2>&1 || true
-    GATEWAY6_MAC=$(/usr/sbin/ndp -n "$GATEWAY6" 2>/dev/null | /usr/bin/awk -v iface="$PHYSICAL_IFACE" '
-        $3 == iface && $2 ~ /^([[:xdigit:]]{1,2}:){5}[[:xdigit:]]{1,2}$/ {print $2; exit}')
+    GATEWAY6_MAC=$(gateway6_mac)
+    if [ -z "$GATEWAY6_MAC" ]; then
+        /sbin/ping6 -c 1 -W 1000 "$GATEWAY6" >/dev/null 2>&1 || true
+        GATEWAY6_MAC=$(gateway6_mac)
+    fi
 fi
 
 STRATEGY=$(/usr/bin/tr -d '[:space:]' <"$DATA_ROOT/selected-strategy" 2>/dev/null || true)
@@ -79,26 +95,49 @@ RUNTIME_LISTS="$BASE/lists"
 for NAME in list-general.txt list-general-user.txt list-google.txt list-exclude.txt list-exclude-user.txt ipset-all.txt ipset-exclude.txt ipset-exclude-user.txt; do
     SOURCE_LIST="$DATA_ROOT/lists/$NAME"
     if [ -L "$SOURCE_LIST" ] || [ ! -f "$SOURCE_LIST" ]; then exit 1; fi
-    /usr/bin/install -m 0644 "$SOURCE_LIST" "$RUNTIME_LISTS/$NAME"
+    # Write the copy next to its final name and rename it into place, so an
+    # interrupted start never leaves a half-copied list for the next run.
+    /usr/bin/install -m 0644 "$SOURCE_LIST" "$RUNTIME_LISTS/.$NAME.new"
+    /bin/mv -f "$RUNTIME_LISTS/.$NAME.new" "$RUNTIME_LISTS/$NAME"
 done
 /usr/sbin/chown -R root:wheel "$RUNTIME_LISTS"
 /bin/chmod 755 "$RUNTIME_LISTS"
 
 IPSET_MODE=$(/usr/bin/tr -d '[:space:]' <"$DATA_ROOT/ipset-mode" 2>/dev/null || true)
 case "$IPSET_MODE" in
-    loaded) IPSET="$RUNTIME_LISTS/ipset-all.txt" ;;
+    loaded)
+        if [ -s "$RUNTIME_LISTS/ipset-all.txt" ]; then
+            IPSET="$RUNTIME_LISTS/ipset-all.txt"
+        else
+            # An empty include list makes the engine treat every address as
+            # matching, turning "loaded" into the much broader "any". Fall
+            # back to the explicit none list instead.
+            IPSET="$BASE/ipset-none.txt"
+            log_warning 'ipset-all.txt is empty; using IPSet none instead of loaded'
+        fi
+        ;;
     any) IPSET="$BASE/ipset-any.txt" ;;
     *) IPSET="$BASE/ipset-none.txt" ;;
 esac
 
-WS_MODE=$(cat "$DATA_ROOT/youtube-ws" 2>/dev/null || true)
+WS_MODE=$(/usr/bin/tr -d '[:space:]' <"$DATA_ROOT/youtube-ws" 2>/dev/null || true)
 case "$WS_MODE" in disabled|ws-fake|ws-disorder|ws-disorder2) ;; *) WS_MODE=ws-disorder ;; esac
 if [ "$WS_MODE" != disabled ]; then export ZAPRET_OBSERVE_TLS=1; fi
-GAME_MODE=$(cat "$DATA_ROOT/game-filter" 2>/dev/null || true)
+GAME_MODE=$(/usr/bin/tr -d '[:space:]' <"$DATA_ROOT/game-filter" 2>/dev/null || true)
 GAME_TCP=12
 GAME_UDP=12
-case "$GAME_MODE" in tcp|all) GAME_TCP=$(/bin/sh "$BASE/game-ports.sh" "$DATA_ROOT/game-ports-tcp") ;; esac
-case "$GAME_MODE" in udp|all) GAME_UDP=$(/bin/sh "$BASE/game-ports.sh" "$DATA_ROOT/game-ports-udp") ;; esac
+if [ "$GAME_MODE" = tcp ] || [ "$GAME_MODE" = all ]; then
+    if ! GAME_TCP=$(/bin/sh "$BASE/game-ports.sh" "$DATA_ROOT/game-ports-tcp"); then
+        GAME_TCP=1024-65535
+        log_warning 'game-ports-tcp is invalid; using 1024-65535'
+    fi
+fi
+if [ "$GAME_MODE" = udp ] || [ "$GAME_MODE" = all ]; then
+    if ! GAME_UDP=$(/bin/sh "$BASE/game-ports.sh" "$DATA_ROOT/game-ports-udp"); then
+        GAME_UDP=1024-65535
+        log_warning 'game-ports-udp is invalid; using 1024-65535'
+    fi
+fi
 /bin/sh "$BASE/render-profile.sh" "$BASE" "$RUNTIME_LISTS" "$IPSET" "$STRATEGY" "$WS_MODE" "$GAME_TCP" "$GAME_UDP" > /var/run/zapret-macos.conf
 
 
@@ -139,6 +178,15 @@ fi
 
 PF_TCP="80,443,2053,2083,2087,2096,8443,$(printf '%s' "$GAME_TCP" | tr '-' ':')"
 PF_UDP="443,19294:19344,50000:50100,$(printf '%s' "$GAME_UDP" | tr '-' ':')"
+# Traffic to private, link-local, multicast and broadcast addresses must not
+# enter the tunnel. The engine can only reinject through the gateway MAC, so
+# routing LAN hosts through it would break local services (router UI, NAS,
+# printers). These rules precede route-to, which makes them win.
+write_local_bypass() {
+    printf '%s\n' \
+      "pass out quick inet from any to { 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, 224.0.0.0/4, 255.255.255.255/32 } no state" \
+      "pass out quick inet6 from any to { ::1/128, fe80::/10, fc00::/7, ff00::/8 } no state"
+}
 # Intercept traffic owned by real login accounts only. "> root" also matched
 # system daemons on UIDs 1-499, such as mDNSResponder and networkd, which are
 # never the target of a bypass strategy. Reinjection does not rely on this
@@ -155,6 +203,7 @@ if [ -n "$GATEWAY6_MAC" ]; then
     /sbin/ifconfig utun50 inet6 fd77:7a70:7265::1 fd77:7a70:7265::2 prefixlen 128 alias
 fi
 {
+    write_local_bypass
     write_rules inet 10.77.0.2
     if [ -n "$GATEWAY6_MAC" ]; then write_rules inet6 fd77:7a70:7265::2; fi
 } | /sbin/pfctl -a "$ANCHOR" -f -
@@ -171,6 +220,23 @@ while kill -0 "$ENGINE_PID" 2>/dev/null; do
     sleep 2
     CURRENT_IFACE=$(/sbin/route -n get default 2>/dev/null | /usr/bin/awk '/interface:/{print $2; exit}')
     CURRENT_GATEWAY=$(/sbin/route -n get default 2>/dev/null | /usr/bin/awk '/gateway:/{print $2; exit}')
-    if [ "$CURRENT_IFACE" != "$PHYSICAL_IFACE" ] || [ "$CURRENT_GATEWAY" != "$GATEWAY" ] || [ "$(gateway6_on_interface)" != "$GATEWAY6" ]; then exit 1; fi
+    CURRENT_MAC=$(/usr/sbin/arp -n "$GATEWAY" 2>/dev/null | /usr/bin/awk '/ at /{print $4; exit}')
+    case "$CURRENT_MAC" in
+        *:*:*:*:*:*) ;;
+        *) CURRENT_MAC= ;;
+    esac
+    CURRENT_SOURCE_MAC=$(/sbin/ifconfig "$PHYSICAL_IFACE" 2>/dev/null | /usr/bin/awk '/ether /{print $2; exit}')
+    CURRENT_GATEWAY6_MAC=$(gateway6_mac)
+    # An empty ARP/NDP entry is not a change: entries expire when idle. Only a
+    # resolved but different MAC means the next hop moved and the MACs baked
+    # into the engine and the raw sender are stale.
+    if [ "$CURRENT_IFACE" != "$PHYSICAL_IFACE" ] || \
+       [ "$CURRENT_GATEWAY" != "$GATEWAY" ] || \
+       [ "$(gateway6_on_interface)" != "$GATEWAY6" ] || \
+       { [ -n "$CURRENT_MAC" ] && [ "$CURRENT_MAC" != "$GATEWAY_MAC" ]; } || \
+       { [ -n "$CURRENT_SOURCE_MAC" ] && [ "$CURRENT_SOURCE_MAC" != "$SOURCE_MAC" ]; } || \
+       { [ -n "$CURRENT_GATEWAY6_MAC" ] && [ "$CURRENT_GATEWAY6_MAC" != "$GATEWAY6_MAC" ]; }; then
+        exit 1
+    fi
 done
 exit 1

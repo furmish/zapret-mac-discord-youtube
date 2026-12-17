@@ -9,19 +9,27 @@ struct Strategy {
 struct GitHubRelease: Decodable {
     let tagName: String
     let assets: [GitHubReleaseAsset]
+    // Drafts are only visible to authorised callers, but a pre-release can be
+    // the newest entry returned by /releases. Do not offer either as an update.
+    let prerelease: Bool?
+    let draft: Bool?
 
     enum CodingKeys: String, CodingKey {
         case tagName = "tag_name"
         case assets
+        case prerelease
+        case draft
     }
 }
 
 struct GitHubReleaseAsset: Decodable {
     let name: String
     let downloadURL: URL
-    // Required rather than optional: the privileged installer refuses to run
-    // without a digest, so a release that lacks one is not offered at all.
-    let digest: String
+    // Optional so that one legacy asset without a digest does not make the
+    // whole release list undecodable. A release is only offered when the asset
+    // we need actually carries a digest; the privileged installer still
+    // refuses to run without one.
+    let digest: String?
 
     enum CodingKeys: String, CodingKey {
         case name
@@ -34,8 +42,11 @@ struct GitHubReleaseAsset: Decodable {
 struct ZapretMacMain {
     static func main() {
         let arguments = CommandLine.arguments.dropFirst()
-        if arguments.first == "--service-control", arguments.count == 2,
-           let uid = uid_t(arguments.last ?? "") {
+        if arguments.first == "--service-control" {
+            // Never fall through to the menu-bar app when launchd runs us as
+            // root with a malformed user id (for example an unsubstituted
+            // INSTALL_UID placeholder).
+            guard arguments.count == 2, let uid = uid_t(arguments.last ?? ""), uid != 0 else { exit(1) }
             ServiceControl.runDaemon(for: uid)
             return
         }
@@ -62,6 +73,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var testItem = NSMenuItem()
     private var versionItem = NSMenuItem()
     private var strategyItems: [NSMenuItem] = []
+    private var strategyMenu: NSMenu?
     private var profileModeItems: [NSMenuItem] = []
     private var ipsetItems: [NSMenuItem] = []
     private var strategies: [Strategy] = []
@@ -93,10 +105,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             try initializeUserData()
             strategies = try loadStrategies()
         } catch {
-            showError(error.localizedDescription)
+            // showError() dispatches asynchronously; terminate() would exit
+            // before the alert had a chance to appear.
+            NSApp.activate(ignoringOtherApps: true)
+            let alert = NSAlert()
+            alert.alertStyle = .critical
+            alert.messageText = "ZapretMac"
+            alert.informativeText = error.localizedDescription
+            alert.runModal()
             NSApp.terminate(nil)
             return
         }
+        // Restore the order left by the last complete strategy test.
+        applyStrategyRanking()
         buildMenu()
         configureLoginAgentIfNeeded()
         refreshMenu()
@@ -177,13 +198,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         let strategyRoot = NSMenuItem(title: "Выбор стратегии", action: nil, keyEquivalent: "")
         let strategyMenu = NSMenu()
-        for strategy in strategies {
-            let item = NSMenuItem(title: strategy.name, action: #selector(selectStrategy(_:)), keyEquivalent: "")
-            item.target = self
-            item.representedObject = strategy.id
-            strategyMenu.addItem(item)
-            strategyItems.append(item)
-        }
+        self.strategyMenu = strategyMenu
+        rebuildStrategyMenu()
         strategyRoot.submenu = strategyMenu
         menu.addItem(strategyRoot)
 
@@ -245,25 +261,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func refreshMenu() {
         guard statusItem != nil else { return }
         let running = isRunning()
+        // An update holds the privileged service for its whole download and
+        // verification. Do not let other menu actions queue behind it.
+        let editable = !busy && !updating
         startStopItem.title = running ? "Остановить" : "Запустить"
         checkNetworkStatus()
         let selectedStrategy = readState(from: dataRoot.appendingPathComponent("selected-strategy"))
         for item in strategyItems {
             item.state = item.representedObject as? String == selectedStrategy ? .on : .off
-            item.isEnabled = !busy
+            item.isEnabled = editable
         }
         for item in profileModeItems {
             guard let option = item.representedObject as? [String] else { continue }
             let value = readState(from: dataRoot.appendingPathComponent(option[0]))
             item.state = (value.isEmpty ? option[2] : value) == option[1] ? .on : .off
-            item.isEnabled = !busy && !testing
+            item.isEnabled = editable && !testing
         }
         let selectedIPSet = readState(from: dataRoot.appendingPathComponent("ipset-mode"))
         for item in ipsetItems {
             item.state = item.representedObject as? String == selectedIPSet ? .on : .off
-            item.isEnabled = !busy
+            item.isEnabled = editable
         }
-        startStopItem.isEnabled = !busy
+        startStopItem.isEnabled = editable
         quitItem.isEnabled = !busy && !testing && !updating
         if updating {
             versionItem.title = "Установка обновления…"
@@ -283,8 +302,46 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         } else {
             testItem.title = "Тест стратегий"
         }
-        testItem.isEnabled = testing ? !cancellingTest : !busy
+        testItem.isEnabled = testing ? !cancellingTest : editable
 
+    }
+
+    private func rebuildStrategyMenu() {
+        guard let strategyMenu else { return }
+        strategyMenu.removeAllItems()
+        strategyItems.removeAll()
+        for strategy in strategies {
+            let item = NSMenuItem(title: strategy.name, action: #selector(selectStrategy(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = strategy.id
+            strategyMenu.addItem(item)
+            strategyItems.append(item)
+        }
+    }
+
+    // The test writes strategy-ranking.txt next to its report (best first).
+    // Reorder the strategy menu to match, so after a test the best strategy
+    // is the first offered one; unranked strategies stay at the end.
+    private func applyStrategyRanking() {
+        let url = dataRoot.appendingPathComponent("strategy-ranking.txt")
+        guard let text = try? String(contentsOf: url, encoding: .utf8) else { return }
+        var ranked: [String] = []
+        for line in text.split(whereSeparator: \.isNewline) {
+            let id = line.split(separator: "\t", maxSplits: 1).first.map(String.init) ?? ""
+            if !id.isEmpty, !ranked.contains(id) { ranked.append(id) }
+        }
+        guard !ranked.isEmpty else { return }
+        let original = Dictionary(uniqueKeysWithValues: strategies.enumerated().map { ($0.element.id, $0.offset) })
+        strategies.sort { lhs, rhs in
+            let left = ranked.firstIndex(of: lhs.id)
+            let right = ranked.firstIndex(of: rhs.id)
+            if let left, let right { return left < right }
+            if left != nil { return true }
+            if right != nil { return false }
+            return (original[lhs.id] ?? 0) < (original[rhs.id] ?? 0)
+        }
+        rebuildStrategyMenu()
+        refreshMenu()
     }
 
     private func checkNetworkStatus() {
@@ -424,6 +481,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard let option = sender.representedObject as? [String] else { return }
         do {
             try writeState(option[1], to: dataRoot.appendingPathComponent(option[0]))
+            // Both Game Filter profiles are guarded by --ipset, so with the
+            // default IPSet none they would silently match nothing.
+            if option[0] == "game-filter", option[1] != "disabled",
+               readState(from: dataRoot.appendingPathComponent("ipset-mode")) == "none" {
+                try writeState("loaded", to: dataRoot.appendingPathComponent("ipset-mode"))
+            }
             refreshMenu()
             applyIfRunning()
         } catch { showError(error.localizedDescription) }
@@ -490,7 +553,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                let data, let decoded = try? JSONDecoder().decode([GitHubRelease].self, from: data),
                let latest = decoded.first {
                 completed = true
-                if latest.assets.contains(where: { $0.name == self.releaseAssetName }),
+                if latest.draft != true, latest.prerelease != true,
+                   latest.assets.contains(where: { $0.name == self.releaseAssetName && $0.digest?.isEmpty == false }),
                    self.isNewer(latest.tagName, than: self.currentVersion) {
                     release = latest
                 }
@@ -596,6 +660,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let best = text.split(whereSeparator: \.isNewline)
                 .first { $0.hasPrefix("Лучшая:") }
                 .map(String.init) ?? "Тест завершён"
+            self.applyStrategyRanking()
             NSWorkspace.shared.open(report)
             self.showInformation(best)
         }

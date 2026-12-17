@@ -805,7 +805,9 @@ static int dvt_main(void)
                     if (status < 0) goto exiterr;
                     continue;
                 }
-                uint32_t frame[1 + (65536/4)];
+                // 4-byte address family header plus a maximum-size IPv6
+                // packet (40-byte header + 65535 payload).
+                uint32_t frame[1 + ((65575+3)/4)];
                 rd = read(fd[i], frame, sizeof(frame));
                 if (rd < 0) { if (errno == EINTR) continue; DLOG_PERROR("read utun"); goto exiterr; }
                 if (rd <= 4) continue;
@@ -813,6 +815,15 @@ static int dvt_main(void)
                 const uint8_t *packet = (const uint8_t *)(frame + 1);
                 int family = ntohl(frame[0]);
                 if (family != AF_INET && family != AF_INET6) continue;
+                if (len > RECONSTRUCT_MAX_SIZE)
+                {
+                    // A maximum-size IPv6 packet is larger than the buffers
+                    // used to reassemble and modify packets. Pass it through
+                    // untouched rather than exiting the engine on a packet
+                    // it never needs to desync.
+                    if (!macsend_packet(family, packet, len)) { DLOG_PERROR("BPF reinject"); goto exiterr; }
+                    continue;
+                }
                 uint32_t mark = 0;
                 uint8_t verdict = processPacketData(&mark, name, physical, packet, len, buf, &modlen) & VERDICT_MASK;
                 if (verdict == VERDICT_DROP) continue;

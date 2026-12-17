@@ -19,7 +19,11 @@ fi
 
 if [ -s "$TOKEN_FILE" ]; then
     TOKEN=$(/bin/cat "$TOKEN_FILE" 2>/dev/null || true)
-    if [ -n "$TOKEN" ] && ! /sbin/pfctl -X "$TOKEN" >/dev/null 2>&1 && [ -s "$TOKEN_FILE" ]; then
+    # A token from before a reboot (or another PF user releasing it) can be
+    # stale while PF is already disabled. That is success: only keep the
+    # error when PF is still enabled after the release attempt.
+    if [ -n "$TOKEN" ] && ! /sbin/pfctl -X "$TOKEN" >/dev/null 2>&1 &&
+       ! /sbin/pfctl -s info 2>/dev/null | /usr/bin/grep -q '^Status: Disabled'; then
         printf '%s\n' 'Не удалось снять удержание PF ZapretMac.' >&2
         status=1
     else

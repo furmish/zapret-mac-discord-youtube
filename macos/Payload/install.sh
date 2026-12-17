@@ -17,7 +17,10 @@ esac
 /sbin/pfctl -a "$ANCHOR" -F all >/dev/null 2>&1 || true
 /usr/bin/pkill -9 -x utunws >/dev/null 2>&1 || true
 /bin/mkdir -p "$DEST"
-/usr/bin/rsync -a --delete "$SOURCE/" "$DEST/"
+# Keep runtime state that only exists in DEST: the copied lists and the logs
+# (launchd appends to zapret.log; run.sh rotates engine.log). A plain
+# --delete would empty them on every Start and lose the previous run's log.
+/usr/bin/rsync -a --delete --exclude=/lists/ --exclude=/engine.log --exclude=/zapret.log "$SOURCE/" "$DEST/"
 /usr/bin/touch "$DEST/ipset-any.txt"
 /usr/sbin/chown -R root:wheel "$DEST"
 /bin/chmod 755 "$DEST/install.sh" "$DEST/run.sh" "$DEST/restart.sh" "$DEST/stop.sh" "$DEST/test-strategies.sh" "$DEST/update-app.sh" "$DEST/watchdog.sh" "$DEST/bin/utunws"

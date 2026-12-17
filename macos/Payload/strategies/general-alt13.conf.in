@@ -23,7 +23,7 @@
 --new
 --name="Discord Voice"
 --filter-udp=19294-19344,50000-50100
---filter-l7=discord,stun
+--filter-l7=discord,stun,unknown
 --payload=discord_ip_discovery,stun
 --lua-desync=fake:blob=ACTIVE_DISCORD:repeats=5
 --new
