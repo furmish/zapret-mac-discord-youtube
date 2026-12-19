@@ -1,6 +1,6 @@
 #include <assert.h>
 #include <arpa/inet.h>
-#include "checksum.c"
+#include "../nfq2/checksum.c"
 int main(void)
 {
     assert(from64to16(UINT64_C(0x00000001ffffffff)) == 1);
