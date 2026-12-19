@@ -52,6 +52,7 @@ trap cleanup EXIT
 trap 'exit 1' INT TERM HUP
 /bin/rm -f "$READY_FILE" "$PID_FILE"
 clear_intercept
+release_pf_token
 # Reclaim only a stale process belonging to this installation. Other
 # deployments of zapret2 must never be stopped by this supervisor.
 for pid in $(/bin/sh "$BASE/status.sh" --engine-pids); do
@@ -196,10 +197,13 @@ kill -0 "$ENGINE_PID" 2>/dev/null || exit 1
 "$BASE/watchdog.sh" $$ "$ENGINE_PID" &
 WATCHDOG_PID=$!
 
-if /sbin/pfctl -s info 2>/dev/null | /usr/bin/grep -q '^Status: Disabled'; then
-    TOKEN=$(/sbin/pfctl -E 2>&1 | /usr/bin/awk '/Token :/ { print $3 }')
-    if [ -n "$TOKEN" ]; then /bin/echo "$TOKEN" >"$TOKEN_FILE"; fi
-fi
+# Hold our own PF reference even when another service enabled PF first.
+PF_ENABLE=$(/sbin/pfctl -E 2>&1) || { log_warning "$PF_ENABLE"; exit 1; }
+TOKEN=$(printf '%s\n' "$PF_ENABLE" | /usr/bin/awk '/Token :/ { print $3; exit }')
+case "$TOKEN" in
+    ''|*[!0-9]*) log_warning 'Failed to obtain PF enable token'; exit 1 ;;
+esac
+printf '%s\n' "$TOKEN" > "$TOKEN_FILE"
 
 PF_TCP="80,443,2048,2053,2083,2087,2096,8443,$(printf '%s' "$GAME_TCP" | tr '-' ':')"
 PF_UDP="443,19294:19344,50000:50100,$(printf '%s' "$GAME_UDP" | tr '-' ':')"
