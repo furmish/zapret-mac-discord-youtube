@@ -644,9 +644,9 @@ if [ -s "$TMP/table" ]; then
         /usr/bin/sort -t "$TAB" -k6,6n -k1,1nr -k2,2nr -k3,3n "$TMP/table" | /usr/bin/cut -f7-
     } | append_report
     # Машиночитаемый порядок для меню приложения: id, score, total.
-    # Прошедшие аудит идут первыми; неизвестный результат перед FAIL.
+    # Рекомендации в меню только для проверенных стратегий с HTTP/TLS целями.
     /usr/bin/sort -t "$TAB" -k6,6n -k1,1nr -k2,2nr -k3,3n "$TMP/table" |
-        /usr/bin/awk -F "$TAB" '{ print $4 "\t" $1 "\t" $5 }' |
+        /usr/bin/awk -F "$TAB" '$6 == 0 && $5 > 0 { print $4 "\t" $1 "\t" $5 }' |
         write_user_file "$RANKING" || true
 fi
 if [ -s "$TMP/voice-lines" ]; then

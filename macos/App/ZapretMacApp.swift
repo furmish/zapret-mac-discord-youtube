@@ -340,7 +340,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let id = line.split(separator: "\t", maxSplits: 1).first.map(String.init) ?? ""
             if !id.isEmpty, !ranked.contains(id) { ranked.append(id) }
         }
-        guard !ranked.isEmpty else { return }
+        if let defaults = try? loadStrategies() { strategies = defaults }
         let original = Dictionary(uniqueKeysWithValues: strategies.enumerated().map { ($0.element.id, $0.offset) })
         strategies.sort { lhs, rhs in
             let left = ranked.firstIndex(of: lhs.id)
