@@ -111,18 +111,7 @@ extension ServiceControl: ZapretServiceControl {
         }
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/bin/sh")
-        process.arguments = ["-c", """
-            /usr/bin/pgrep -x utunws >/dev/null || {
-                [ "$?" -eq 1 ] && exit 10
-                exit 12
-            }
-            /sbin/ifconfig utun50 2>/dev/null | /usr/bin/grep -q 'inet 10[.]77[.]0[.]1 --> 10[.]77[.]0[.]2' || exit 11
-            /sbin/pfctl -s info 2>/dev/null | /usr/bin/grep -q '^Status: Enabled' || exit 11
-            rules=$(/sbin/pfctl -a com.apple/zapret-macos -sr 2>/dev/null) || exit 11
-            for proto in tcp udp; do
-                printf '%s\n' "$rules" | /usr/bin/grep -Eq "route-to .*utun50.*proto $proto " || exit 11
-            done
-            """]
+        process.arguments = [Self.installedPayload + "/status.sh"]
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
         do {

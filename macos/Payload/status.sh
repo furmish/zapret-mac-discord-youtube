@@ -1,0 +1,31 @@
+#!/bin/sh
+# Exit 0 when interception is ready, 10 when stopped, 11 when incomplete.
+PID_FILE=/var/run/zapret-macos.engine.pid
+READY_FILE=/var/run/zapret-macos.ready
+JOB=system/io.github.flowseal.zapretmac
+ANCHOR=com.apple/zapret-macos
+
+pf_ready() {
+    /sbin/pfctl -s info 2>/dev/null | /usr/bin/grep -q '^Status: Enabled' || return 1
+    # The anchor's contents alone do not prove that the main ruleset calls it.
+    /sbin/pfctl -sr 2>/dev/null | /usr/bin/grep -Eq '^anchor "com[.]apple/([*]|zapret-macos)"([[:space:]]|$)' || return 1
+    rules=$(/sbin/pfctl -a "$ANCHOR" -sr 2>/dev/null) || return 1
+    for proto in tcp udp; do
+        printf '%s\n' "$rules" | /usr/bin/grep -Eq "route-to .*utun50.*proto $proto " || return 1
+    done
+}
+
+if [ "${1:-}" = --pf-only ]; then
+    pf_ready
+    exit $?
+fi
+if ! /bin/launchctl print "$JOB" >/dev/null 2>&1; then
+    exit 10
+fi
+pid=$(/bin/cat "$PID_FILE" 2>/dev/null) || exit 11
+case "$pid" in ''|*[!0-9]*) exit 11 ;; esac
+[ "$pid" -gt 1 ] && kill -0 "$pid" 2>/dev/null || exit 11
+[ "$(/bin/ps -p "$pid" -o comm= 2>/dev/null)" = '/Library/Application Support/ZapretMac/bin/utunws' ] || exit 11
+[ "$(/bin/cat "$READY_FILE" 2>/dev/null)" = "$pid" ] || exit 11
+/sbin/ifconfig utun50 2>/dev/null | /usr/bin/grep -q 'inet 10[.]77[.]0[.]1 --> 10[.]77[.]0[.]2' || exit 11
+pf_ready || exit 11
