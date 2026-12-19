@@ -229,15 +229,14 @@ while kill -0 "$ENGINE_PID" 2>/dev/null; do
         *) CURRENT_MAC= ;;
     esac
     CURRENT_SOURCE_MAC=$(/sbin/ifconfig "$PHYSICAL_IFACE" 2>/dev/null | /usr/bin/awk '/ether /{print $2; exit}')
-PHYSICAL_MTU=$(/sbin/ifconfig "$PHYSICAL_IFACE" 2>/dev/null | /usr/bin/awk '{for (i=1;i<NF;i++) if ($i=="mtu") {print $(i+1); exit}}')
-case "$PHYSICAL_MTU" in ''|*[!0-9]*) exit 1 ;; esac
-[ "$PHYSICAL_MTU" -ge 68 ] || exit 1
+    CURRENT_MTU=$(/sbin/ifconfig "$PHYSICAL_IFACE" 2>/dev/null | /usr/bin/awk '{for (i=1;i<NF;i++) if ($i=="mtu") {print $(i+1); exit}}')
     CURRENT_GATEWAY6_MAC=$(gateway6_mac)
     # An empty ARP/NDP entry is not a change: entries expire when idle. Only a
     # resolved but different MAC means the next hop moved and the MACs baked
     # into the engine and the raw sender are stale.
     if [ "$CURRENT_IFACE" != "$PHYSICAL_IFACE" ] || \
        [ "$CURRENT_GATEWAY" != "$GATEWAY" ] || \
+       [ "$CURRENT_MTU" != "$PHYSICAL_MTU" ] || \
        [ "$(gateway6_on_interface)" != "$GATEWAY6" ] || \
        { [ -n "$CURRENT_MAC" ] && [ "$CURRENT_MAC" != "$GATEWAY_MAC" ]; } || \
        { [ -n "$CURRENT_SOURCE_MAC" ] && [ "$CURRENT_SOURCE_MAC" != "$SOURCE_MAC" ]; } || \
