@@ -29,6 +29,7 @@ if [ "${1:-}" = --pf-only ]; then
     exit $?
 fi
 if ! job=$(/bin/launchctl print "$JOB" 2>/dev/null); then
+    if engine_pids >/dev/null 2>&1; then exit 11; fi
     exit 10
 fi
 pid=$(/bin/cat "$PID_FILE" 2>/dev/null) || exit 11

@@ -37,13 +37,27 @@ release_pf_token() {
 }
 
 cleanup() {
-    trap - EXIT INT TERM HUP
+    trap - EXIT
+    trap '' INT TERM HUP
+    # Prevent a delayed watchdog signal from interrupting cleanup.
+    if [ -n "$WATCHDOG_PID" ]; then
+        kill "$WATCHDOG_PID" >/dev/null 2>&1 || true
+        wait "$WATCHDOG_PID" >/dev/null 2>&1 || true
+    fi
     /bin/rm -f "$READY_FILE"
     clear_intercept
-    if [ -n "$WATCHDOG_PID" ]; then kill "$WATCHDOG_PID" >/dev/null 2>&1 || true; fi
-    if [ -n "$ENGINE_PID" ]; then kill "$ENGINE_PID" >/dev/null 2>&1 || true; fi
-    if [ -n "$WATCHDOG_PID" ]; then wait "$WATCHDOG_PID" >/dev/null 2>&1 || true; fi
-    if [ -n "$ENGINE_PID" ]; then wait "$ENGINE_PID" >/dev/null 2>&1 || true; fi
+    if [ -n "$ENGINE_PID" ]; then
+        kill "$ENGINE_PID" >/dev/null 2>&1 || true
+        I=0
+        while kill -0 "$ENGINE_PID" 2>/dev/null && [ "$I" -lt 20 ]; do
+            sleep 0.1
+            I=$((I + 1))
+        done
+        if kill -0 "$ENGINE_PID" 2>/dev/null; then
+            kill -9 "$ENGINE_PID" >/dev/null 2>&1 || true
+        fi
+        wait "$ENGINE_PID" >/dev/null 2>&1 || true
+    fi
     /bin/rm -f "$PID_FILE"
     release_pf_token
 }
