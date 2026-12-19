@@ -230,12 +230,18 @@ write_rules() {
     printf '%s\n' \
       "pass out quick on $PHYSICAL_IFACE route-to (utun50 $peer) $family proto tcp from any to any port {$PF_TCP} user { >= 500 } no state" \
       "pass out quick on $PHYSICAL_IFACE route-to (utun50 $peer) $family proto udp from any to any port {$PF_UDP} user { >= 500 } no state"
+    # Discord can dynamically assign ports beyond the historical ranges. Only
+    # expand interception to addresses in the bundled list of voice networks.
+    if [ "$family" = inet ]; then
+        printf '%s\n' "pass out quick on $PHYSICAL_IFACE route-to (utun50 $peer) inet proto udp from any to <zapret_discord_voice> port 1024:65535 user { >= 500 } no state"
+    fi
 }
 if [ -n "$GATEWAY6_MAC" ] && [ "$PHYSICAL_MTU" -ge 1280 ]; then
     /sbin/ifconfig utun50 inet6 fd77:7a70:7265::1 fd77:7a70:7265::2 prefixlen 128 alias
 fi
 install_intercept() {
     {
+        printf 'table <zapret_discord_voice> const file "%s"\n' "$BASE/discord-voice-ips.txt"
         write_local_bypass
         write_rules inet 10.77.0.2
         if [ -n "$GATEWAY6_MAC" ] && [ "$PHYSICAL_MTU" -ge 1280 ]; then write_rules inet6 fd77:7a70:7265::2; fi
