@@ -5,6 +5,7 @@
 --lua-init=@"@BASE@/lua/blobs.lua"
 --lua-init=@"@BASE@/lua/zapret-lib.lua"
 --lua-init=@"@BASE@/lua/zapret-antidpi.lua"
+--lua-init=@"@BASE@/lua/game-filter.lua"
 --template=i
 --ipset-exclude="@LISTS@/ipset-exclude.txt" --ipset-exclude="@LISTS@/ipset-exclude-user.txt"
 --new
@@ -24,7 +25,7 @@
 --new
 --name="Discord Voice"
 --filter-udp=19294-19344,50000-50100
---filter-l7=discord,stun,unknown
+--filter-l7=discord,stun
 --payload=discord_ip_discovery,stun
 --lua-desync=fake:blob=ACTIVE_DISCORD:repeats=6
 --lua-desync=fake:blob=quic_google3:repeats=1
@@ -62,4 +63,4 @@
 --import=i
 --out-range=-n3
 --payload=all
---lua-desync=fake:blob=ACTIVE_GAME:repeats=14:payload=all
+--lua-desync=game_fake:blob=ACTIVE_GAME:repeats=14:payload=all

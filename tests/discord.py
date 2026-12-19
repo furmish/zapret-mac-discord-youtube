@@ -211,7 +211,7 @@ def simulate_block(block, cls, payload):
             inner = args.get('payload','known')
             if not payload_filter_matches(cls,inner):
                 continue
-            if func == 'fake':
+            if func in ('fake', 'game_fake'):
                 blob = args.get('blob')
                 if blob not in BLOBS:
                     raise AssertionError(f'unknown blob {blob!r}')
@@ -296,9 +296,9 @@ def tls_and_voice(tun, link):
     print('Discord Voice: IP Discovery/STUN fakes and unchanged media OK.')
 
 
-def check_all_strategies_claim_voice_ports():
-    # Every strategy must let Discord Voice win on its UDP ports before
-    # GameFilter UDP is considered, including before L7 discovery.
+def check_all_strategies_voice_priority():
+    # Known voice connections take precedence, without claiming every
+    # unrelated UDP flow merely because its destination port overlaps.
     for line in (p/'strategies.tsv').read_text().splitlines():
         if not line.strip():
             continue
@@ -306,7 +306,7 @@ def check_all_strategies_claim_voice_ports():
         profile = render(strategy,'default-lists/ipset-all.txt').decode()
         blocks = profile_blocks(profile)
         voice = find_block(blocks,'Discord Voice')
-        assert '--filter-l7=discord,stun,unknown' in voice, strategy
+        assert '--filter-l7=discord,stun' in voice, strategy
         udp_filters = [item[len('--filter-udp='):] for item in voice
                        if item.startswith('--filter-udp=')]
         assert udp_filters, strategy
@@ -314,7 +314,7 @@ def check_all_strategies_claim_voice_ports():
             assert any(port_filter_matches(f,port) for f in udp_filters), (strategy,port)
         names = [block_name(block) for block in blocks]
         assert names.index('Discord Voice') < names.index('GameFilter UDP'), strategy
-    print('All strategies claim unknown UDP payloads on Discord voice ports before GameFilter UDP.')
+    print('All strategies prioritize known Discord/STUN traffic before GameFilter UDP.')
 
 
 def voice_and_game_strategy(ipdisc_expected,stun_expected,game_expected):
@@ -333,6 +333,8 @@ def voice_and_game_strategy(ipdisc_expected,stun_expected,game_expected):
         frames = send_udp(tun,link,IPDISC,50011,VOICE_PORT,
                           len(ipdisc_expected),2)
         check_frames('ipdisc',frames,ipdisc_expected,voice_flow=True)
+        frames = send_udp(tun,link,MEDIA_AFTER,50011,VOICE_PORT,1,8)
+        check_frames('media-after-ipdisc',frames,[MEDIA_AFTER],voice_flow=True)
 
         frames = send_udp(tun,link,STUN,50012,VOICE_PORT,
                           len(stun_expected),3)
@@ -344,6 +346,9 @@ def voice_and_game_strategy(ipdisc_expected,stun_expected,game_expected):
         frames = send_udp(tun,link,GAME_MEDIA,50013,GAME_PORT,
                           len(game_expected),5)
         check_frames('game-port',frames,game_expected)
+        frames = send_udp(tun,link,GAME_MEDIA,50014,VOICE_PORT,
+                          len(game_expected),9)
+        check_frames('game-overlapping-voice-port',frames,game_expected)
     return scenario
 
 
@@ -367,6 +372,6 @@ def run_all_strategies_and_game_modes():
           'voice IP Discovery/STUN, media and GameFilter UDP checks OK.')
 
 
-check_all_strategies_claim_voice_ports()
+check_all_strategies_voice_priority()
 run_engine(render('general','ipset-none.txt'), tls_and_voice, 'general TLS')
 run_all_strategies_and_game_modes()
