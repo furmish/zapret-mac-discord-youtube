@@ -11,6 +11,9 @@ done
 clang -O2 -Wno-address-of-packed-member -include sys/random.h -Dst_mtim=st_mtimespec \
     -Ivendor/lua "$@" nfq2/crypto/*.c tests/mock-link.c \
     "build/macos/lua-$arch/liblua.a" -lz -lpcap -o build/macos/test-engine
+clang -O2 -Wno-address-of-packed-member -Infq2 tests/checksum.c -o build/macos/test-checksum
+build/macos/test-checksum
+python3 tests/reinject.py
 python3 tests/profiles.py
 python3 tests/discord.py
 python3 tests/youtube.py

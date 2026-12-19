@@ -1,4 +1,5 @@
 #include <stdbool.h>
+#include <errno.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
@@ -9,4 +10,18 @@ bool macsend_preinit(void) { return true; }
 bool macsend_to_tunnel(const char *ifout) { return false; }
 bool macsend_local(sa_family_t f,const void *p,size_t l) { return false; }
 void macsend_cleanup(void) {}
-bool macsend_packet(sa_family_t f,const void *p,size_t l) { return write(atoi(getenv("TEST_LINK")),p,l)==l; }
+bool macsend_packet(sa_family_t f, const void *p, size_t l)
+{
+    static bool first = true;
+    if (first)
+    {
+        first = false;
+        const char *rejection = getenv("TEST_REJECT_FIRST");
+        if (rejection)
+        {
+            errno = atoi(rejection);
+            return false;
+        }
+    }
+    return write(atoi(getenv("TEST_LINK")), p, l) == (ssize_t)l;
+}
