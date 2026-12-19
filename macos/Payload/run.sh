@@ -58,6 +58,9 @@ case "$GATEWAY_MAC" in
     *) exit 1 ;;
 esac
 SOURCE_MAC=$(/sbin/ifconfig "$PHYSICAL_IFACE" 2>/dev/null | /usr/bin/awk '/ether /{print $2; exit}')
+PHYSICAL_MTU=$(/sbin/ifconfig "$PHYSICAL_IFACE" 2>/dev/null | /usr/bin/awk '{for (i=1;i<NF;i++) if ($i=="mtu") {print $(i+1); exit}}')
+case "$PHYSICAL_MTU" in ''|*[!0-9]*) exit 1 ;; esac
+[ "$PHYSICAL_MTU" -ge 68 ] || exit 1
 case "$SOURCE_MAC" in
     *:*:*:*:*:*) ;;
     *) exit 1 ;;
@@ -167,7 +170,7 @@ while ! /sbin/ifconfig utun50 >/dev/null 2>&1; do
     if ! kill -0 "$ENGINE_PID" 2>/dev/null || [ "$I" -gt 100 ]; then exit 1; fi
     sleep 0.1
 done
-/sbin/ifconfig utun50 10.77.0.1 10.77.0.2 netmask 255.255.255.255 up
+/sbin/ifconfig utun50 10.77.0.1 10.77.0.2 netmask 255.255.255.255 mtu "$PHYSICAL_MTU" up
 "$BASE/watchdog.sh" $$ "$ENGINE_PID" &
 WATCHDOG_PID=$!
 
@@ -176,7 +179,7 @@ if /sbin/pfctl -s info 2>/dev/null | /usr/bin/grep -q '^Status: Disabled'; then
     if [ -n "$TOKEN" ]; then /bin/echo "$TOKEN" >"$TOKEN_FILE"; fi
 fi
 
-PF_TCP="80,443,2053,2083,2087,2096,8443,$(printf '%s' "$GAME_TCP" | tr '-' ':')"
+PF_TCP="80,443,2048,2053,2083,2087,2096,8443,$(printf '%s' "$GAME_TCP" | tr '-' ':')"
 PF_UDP="443,19294:19344,50000:50100,$(printf '%s' "$GAME_UDP" | tr '-' ':')"
 # Traffic to private, link-local, multicast and broadcast addresses must not
 # enter the tunnel. The engine can only reinject through the gateway MAC, so
@@ -184,8 +187,8 @@ PF_UDP="443,19294:19344,50000:50100,$(printf '%s' "$GAME_UDP" | tr '-' ':')"
 # printers). These rules precede route-to, which makes them win.
 write_local_bypass() {
     printf '%s\n' \
-      "pass out quick inet from any to { 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, 224.0.0.0/4, 255.255.255.255/32 } no state" \
-      "pass out quick inet6 from any to { ::1/128, fe80::/10, fc00::/7, ff00::/8 } no state"
+      "pass out quick on $PHYSICAL_IFACE inet from any to { 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, 224.0.0.0/4, 255.255.255.255/32 } no state" \
+      "pass out quick on $PHYSICAL_IFACE inet6 from any to { ::1/128, fe80::/10, fc00::/7, ff00::/8 } no state"
 }
 # Intercept traffic owned by real login accounts only. "> root" also matched
 # system daemons on UIDs 1-499, such as mDNSResponder and networkd, which are
@@ -196,16 +199,16 @@ write_rules() {
     family=$1
     peer=$2
     printf '%s\n' \
-      "pass out quick route-to (utun50 $peer) $family proto tcp from any to any port {$PF_TCP} user { >= 500 } no state" \
-      "pass out quick route-to (utun50 $peer) $family proto udp from any to any port {$PF_UDP} user { >= 500 } no state"
+      "pass out quick on $PHYSICAL_IFACE route-to (utun50 $peer) $family proto tcp from any to any port {$PF_TCP} user { >= 500 } no state" \
+      "pass out quick on $PHYSICAL_IFACE route-to (utun50 $peer) $family proto udp from any to any port {$PF_UDP} user { >= 500 } no state"
 }
-if [ -n "$GATEWAY6_MAC" ]; then
+if [ -n "$GATEWAY6_MAC" ] && [ "$PHYSICAL_MTU" -ge 1280 ]; then
     /sbin/ifconfig utun50 inet6 fd77:7a70:7265::1 fd77:7a70:7265::2 prefixlen 128 alias
 fi
 {
     write_local_bypass
     write_rules inet 10.77.0.2
-    if [ -n "$GATEWAY6_MAC" ]; then write_rules inet6 fd77:7a70:7265::2; fi
+    if [ -n "$GATEWAY6_MAC" ] && [ "$PHYSICAL_MTU" -ge 1280 ]; then write_rules inet6 fd77:7a70:7265::2; fi
 } | /sbin/pfctl -a "$ANCHOR" -f -
 
 # The gateway MAC and interface are captured once and baked into the pf
@@ -226,6 +229,9 @@ while kill -0 "$ENGINE_PID" 2>/dev/null; do
         *) CURRENT_MAC= ;;
     esac
     CURRENT_SOURCE_MAC=$(/sbin/ifconfig "$PHYSICAL_IFACE" 2>/dev/null | /usr/bin/awk '/ether /{print $2; exit}')
+PHYSICAL_MTU=$(/sbin/ifconfig "$PHYSICAL_IFACE" 2>/dev/null | /usr/bin/awk '{for (i=1;i<NF;i++) if ($i=="mtu") {print $(i+1); exit}}')
+case "$PHYSICAL_MTU" in ''|*[!0-9]*) exit 1 ;; esac
+[ "$PHYSICAL_MTU" -ge 68 ] || exit 1
     CURRENT_GATEWAY6_MAC=$(gateway6_mac)
     # An empty ARP/NDP entry is not a change: entries expire when idle. Only a
     # resolved but different MAC means the next hop moved and the MACs baked
