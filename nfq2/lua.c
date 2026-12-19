@@ -1754,7 +1754,7 @@ void lua_push_ctrack(lua_State *L, const t_ctrack *ctrack, const t_ctrack_positi
 			(tpos->t_last.tv_nsec - ctrack->t_start.tv_nsec)/1000000000.);
 
 		// orig, reply related to connection logical direction
-		// for tcp orig is client (who connects), reply is server (who listens). 
+		// for tcp orig is client (who connects), reply is server (who listens).
 		// for orig is the first seen party, reply is another party
 
 		lua_pushliteral(L, "client");
