@@ -11,6 +11,7 @@ FAKE_GAME = (p/'bin/ACTIVE_GAME_UDP.bin').read_bytes()
 VOICE_IP = '66.22.176.5'
 VOICE_PORT = 50000
 GAME_PORT = 27015
+ALT_VOICE_PORT = 56000
 IPDISC = b'\x00\x01\x00\x46'+b'\x00'*70
 STUN = struct.pack('!HHI',1,0,0x2112a442)+bytes(range(12))
 # Encrypted Discord voice media is an unknown L7 payload. The leading
@@ -349,6 +350,12 @@ def voice_and_game_strategy(ipdisc_expected,stun_expected,game_expected):
         frames = send_udp(tun,link,GAME_MEDIA,50014,VOICE_PORT,
                           len(game_expected),9)
         check_frames('game-overlapping-voice-port',frames,game_expected)
+
+        frames = send_udp(tun,link,IPDISC,50015,ALT_VOICE_PORT,
+                          len(ipdisc_expected),10)
+        check_frames('alternate-voice-port',frames,ipdisc_expected,voice_flow=True)
+        frames = send_udp(tun,link,MEDIA_AFTER,50015,ALT_VOICE_PORT,1,11)
+        check_frames('media-alternate-voice-port',frames,[MEDIA_AFTER],voice_flow=True)
     return scenario
 
 
@@ -372,6 +379,28 @@ def run_all_strategies_and_game_modes():
           'voice IP Discovery/STUN, media and GameFilter UDP checks OK.')
 
 
+def check_ipset_modes():
+    def scenario(expected):
+        def packet(tun,link):
+            frames = send_udp(tun,link,GAME_MEDIA,50013,GAME_PORT,
+                              len(expected),1,dst='192.0.2.2')
+            check_frames('ipset-mode',frames,expected)
+        return packet
+
+    any_profile = render('general','ipset-any.txt',game_udp='1024-65535')
+    _,_,game_expected = expected_for_profile(any_profile)
+    run_engine(any_profile,scenario(game_expected),'IPSet Any')
+    run_engine(render('general','ipset-none.txt',game_udp='1024-65535'),
+               scenario([GAME_MEDIA]),'IPSet None')
+    with tempfile.NamedTemporaryFile() as ipset:
+        ipset.write(b'# no addresses\ninvalid-address\n')
+        ipset.flush()
+        profile = render('general',ipset.name,game_udp='1024-65535')
+        run_engine(profile,scenario([GAME_MEDIA]),'IPSet invalid or empty')
+    print('IPSet Any, None and invalid populated list: OK.')
+
+
 check_all_strategies_voice_priority()
+check_ipset_modes()
 run_engine(render('general','ipset-none.txt'), tls_and_voice, 'general TLS')
 run_all_strategies_and_game_modes()
