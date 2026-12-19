@@ -143,8 +143,16 @@ extension ServiceControl: ZapretServiceControl {
                 reply(1, "Службе нужен защищённый каталог приложения, принадлежащий root.")
                 return
             }
-            var arguments = [payload + "/" + command.script]
-            if command == .start || command == .test { arguments += [payload, dataRoot] }
+            // A package can replace the app while leaving the previous network
+            // payload running. On restart, deploy the matching engine first.
+            let runtime = "/Library/Application Support/ZapretMac"
+            let needsDeployment = command == .restart &&
+                (!FileManager.default.fileExists(atPath: runtime + "/status.sh") ||
+                 !FileManager.default.contentsEqual(atPath: payload + "/bin/utunws",
+                                                    andPath: runtime + "/bin/utunws"))
+            let script = needsDeployment ? ServiceOperation.start.script : command.script
+            var arguments = [payload + "/" + script]
+            if command == .start || command == .test || needsDeployment { arguments += [payload, dataRoot] }
             if command == .test { arguments += [String(self.uid), String(account.pointee.pw_gid)] }
             let process = Process()
             process.executableURL = URL(fileURLWithPath: "/bin/sh")
