@@ -13,6 +13,8 @@ clang -O2 -Wno-address-of-packed-member -include sys/random.h -Dst_mtim=st_mtime
     "build/macos/lua-$arch/liblua.a" -lz -lpcap -o build/macos/test-engine
 clang -O2 -Wno-address-of-packed-member -Infq2 tests/checksum.c -o build/macos/test-checksum
 build/macos/test-checksum
+clang -O2 -Wall -Wextra tests/voice-audit.c -lpcap -o build/macos/test-voice-audit
+build/macos/test-voice-audit
 python3 tests/reinject.py
 python3 tests/profiles.py
 python3 tests/discord.py

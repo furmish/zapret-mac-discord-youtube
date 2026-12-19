@@ -17,7 +17,6 @@ VOICE_AUDIT_IP='66.22.176.254'
 VOICE_AUDIT_PORT='50000'
 VOICE_AUDIT_PORTS='1024-65535'
 VOICE_AUDIT_DISABLED=0
-VOICE_AUDIT_RAN=0
 VOICE_AUDIT_REASON=''
 PHYS_IFACE=''
 GAME_FILTER_DIRTY=0
@@ -82,7 +81,6 @@ restore() {
     trap - EXIT INT TERM HUP
     set_progress 'Восстановление настроек'
     printf '%s\n' "$ORIGINAL_STRATEGY" | write_user_file "$DATA_ROOT/selected-strategy"
-    printf '%s\n' "$ORIGINAL_IPSET" | write_user_file "$DATA_ROOT/ipset-mode"
     restore_game_filter
     if [ "$ORIGINAL_RUNNING" -eq 1 ]; then
         if [ "$INSTALLED" -eq 1 ]; then
@@ -252,14 +250,13 @@ ping_test() {
     fi
 }
 
-# Count ACTIVE_DISCORD fakes for the payload classes the audit sends, using
+# Calculate the exact sequence of known fake blobs for each discovery class, using
 # the same two filters as the engine: the profile-level --payload= filter
 # (stored on the Lua instance in C) and the per-call :payload= argument
-# checked inside Lua (default "known"). The audit compares packets on the
-# wire against these counts.
-voice_fake_counts() {
+# checked inside Lua (default "known"). The audit checks the exact ordering.
+voice_fake_sequences() {
     /usr/bin/awk '
-        function matches(cls, filter) {
+        function matches(cls, filter, neg, text, matched, n, items, i) {
             if (filter == "") return 1
             neg = 0
             text = filter
@@ -273,7 +270,7 @@ voice_fake_counts() {
             }
             return neg ? !matched : matched
         }
-        BEGIN { inblock = 0; cfilter = ""; ipdisc = 0; stun = 0; media = 0 }
+        BEGIN { inblock = 0; cfilter = ""; ipdisc = ""; stun = ""; invalid = 0 }
         /^--name="Discord Voice"$/ { inblock = 1; cfilter = ""; next }
         inblock && /^--new$/ { exit }
         inblock && /^--payload=/ {
@@ -291,14 +288,19 @@ voice_fake_counts() {
                 else if (parts[i] ~ /^repeats=/) rep = substr(parts[i], 9) + 0
                 else if (parts[i] ~ /^payload=/) argp = substr(parts[i], 9)
             }
-            if (blob != "ACTIVE_DISCORD") next
             if (argp == "") argp = "known"
+            if (blob == "ACTIVE_DISCORD") code = "B"
+            else if (blob == "stun") code = "S"
+            else if (blob == "quic_google2") code = "Q"
+            else if (blob == "quic_google3") code = "R"
+            else { invalid = 1; next }
+            sequence = ""
+            for (j = 0; j < rep; j++) sequence = sequence code
             if (matches("discord_ip_discovery", cfilter) &&
-                matches("discord_ip_discovery", argp)) ipdisc += rep
-            if (matches("stun", cfilter) && matches("stun", argp)) stun += rep
-            if (matches("unknown", cfilter) && matches("unknown", argp)) media += rep
+                matches("discord_ip_discovery", argp)) ipdisc = ipdisc sequence
+            if (matches("stun", cfilter) && matches("stun", argp)) stun = stun sequence
         }
-        END { printf "%d %d %d\n", ipdisc, stun, media }
+        END { if (invalid || !inblock) exit 1; printf "%s %s\n", (ipdisc == "" ? "-" : ipdisc), (stun == "" ? "-" : stun) }
     ' "$1"
 }
 
@@ -308,7 +310,7 @@ game_filter_udp_covers_voice() {
         udp|all) ;;
         *) return 1 ;;
     esac
-    PORTS=$(/bin/sh "$SOURCE/game-ports.sh" "$DATA_ROOT/game-ports-udp" 2>/dev/null) || PORTS='1024-65535'
+    PORTS=$(/bin/sh "$SOURCE/game-ports.sh" "$DATA_ROOT/game-ports-udp" 2>/dev/null)  || return 1
     /usr/bin/awk -v port="$VOICE_AUDIT_PORT" -v list="$PORTS" 'BEGIN {
         n = split(list, items, ",")
         for (i = 1; i <= n; i++) {
@@ -325,6 +327,8 @@ audit_voice_once() {
     OUT_FILE=$1
     IPDISC=$2
     STUN=$3
+    [ "$IPDISC" = - ] && IPDISC=''
+    [ "$STUN" = - ] && STUN=''
     VOICE_AUDIT_OUT=$("$BASE/bin/voice-audit" "$PHYS_IFACE" \
         "$VOICE_AUDIT_IP" "$VOICE_AUDIT_PORT" "$TEST_UID" "$TEST_GID" \
         "$BASE/bin/ACTIVE_DISCORD_UDP.bin" "$IPDISC" "$STUN" 2>"$OUT_FILE.err")
@@ -369,7 +373,7 @@ wait_for_engine() {
     while [ "$I" -lt 80 ]; do
         if cancel_requested; then return 2; fi
         NEW_PID=$(/usr/bin/pgrep -x utunws 2>/dev/null | /usr/bin/head -1)
-        if [ -n "$NEW_PID" ] && [ "$NEW_PID" != "$OLD_PID" ] && /sbin/ifconfig utun50 >/dev/null 2>&1 && /sbin/pfctl -a com.apple/zapret-macos -sr 2>/dev/null | /usr/bin/grep -q route-to; then
+        if [ -n "$NEW_PID" ] && [ "$NEW_PID" != "$OLD_PID" ] && /bin/sh "$BASE/status.sh" >/dev/null 2>&1; then
             return 0
         fi
         I=$((I + 1))
@@ -393,7 +397,6 @@ start_strategy() {
     STRATEGY=$1
     OLD_PID=$(/usr/bin/pgrep -x utunws 2>/dev/null | /usr/bin/head -1)
     printf '%s\n' "$STRATEGY" | write_user_file "$DATA_ROOT/selected-strategy" || return 1
-    printf 'any\n' | write_user_file "$DATA_ROOT/ipset-mode" || return 1
     start_engine "$OLD_PID"
 }
 
@@ -406,25 +409,27 @@ voice_audit_for_strategy() {
     RESULT_DIR=$1
     VOICE_RESULT='n/a'
     VOICE_DETAIL=''
-    VOICE_FLAG=0
+    VOICE_FLAG=1
     if [ "$VOICE_AUDIT_DISABLED" -eq 1 ]; then
         VOICE_DETAIL=$VOICE_AUDIT_REASON
         return 0
     fi
-    COUNTS=$(voice_fake_counts /var/run/zapret-macos.conf)
-    IFS=' ' read -r IPDISC_FAKES STUN_FAKES _MEDIA_FAKES <<EOF
+    PHYS_IFACE=$(/sbin/route -n get default 2>/dev/null | /usr/bin/awk '/interface:/{print $2; exit}')
+    if ! COUNTS=$(voice_fake_sequences /var/run/zapret-macos.conf); then
+        VOICE_DETAIL='не удалось вычислить ожидаемые пакеты профиля'
+        return 0
+    fi
+    IFS=' ' read -r IPDISC_FAKES STUN_FAKES <<EOF
 $COUNTS
 EOF
-    IPDISC_FAKES=${IPDISC_FAKES:-0}
-    STUN_FAKES=${STUN_FAKES:-0}
     set_progress "Стратегия $STRATEGY_NUMBER/$STRATEGY_TOTAL: $STRATEGY_NAME (аудит голоса)"
     audit_voice_once "$RESULT_DIR/voice-normal" "$IPDISC_FAKES" "$STUN_FAKES"
     case "$VOICE_AUDIT_KIND" in
         ok)
-            VOICE_AUDIT_RAN=1
             VOICE_RESULT='OK'
+            VOICE_FLAG=0
             VOICE_DETAIL=$VOICE_AUDIT_DETAIL
-            if [ "$VOICE_GF_OVERLAP" -eq 0 ]; then
+            if [ "$VOICE_GF_OVERLAP" -eq 0 ] && [ "$ORIGINAL_IPSET" != none ]; then
                 if cancel_requested; then return 0; fi
                 # Force Game Filter UDP to overlap the voice ports. run.sh
                 # renders the profile only on restart, so the engine has to
@@ -434,18 +439,14 @@ EOF
                     restore_game_filter
                     VOICE_AUDIT_DISABLED=1
                     VOICE_AUDIT_REASON='не удалось изменить настройки Game Filter для аудита'
+                    VOICE_RESULT='n/a'
+                    VOICE_FLAG=1
                     VOICE_DETAIL="$VOICE_DETAIL; $VOICE_AUDIT_REASON"
                     return 0
                 fi
                 GAME_FILTER_DIRTY=1
                 set_progress "Стратегия $STRATEGY_NUMBER/$STRATEGY_TOTAL: $STRATEGY_NAME (голос + Game Filter UDP)"
                 if restart_engine; then
-                    COUNTS=$(voice_fake_counts /var/run/zapret-macos.conf)
-                    IFS=' ' read -r IPDISC_FAKES STUN_FAKES _MEDIA_FAKES <<EOF
-$COUNTS
-EOF
-                    IPDISC_FAKES=${IPDISC_FAKES:-0}
-                    STUN_FAKES=${STUN_FAKES:-0}
                     audit_voice_once "$RESULT_DIR/voice-gf" "$IPDISC_FAKES" "$STUN_FAKES"
                     case "$VOICE_AUDIT_KIND" in
                         ok)
@@ -453,10 +454,12 @@ EOF
                             ;;
                         fail)
                             VOICE_RESULT='FAIL'
-                            VOICE_FLAG=1
+                            VOICE_FLAG=2
                             VOICE_DETAIL="$VOICE_DETAIL; Game Filter UDP: $VOICE_AUDIT_DETAIL"
                             ;;
                         *)
+                            VOICE_RESULT='n/a'
+                            VOICE_FLAG=1
                             VOICE_DETAIL="$VOICE_DETAIL; Game Filter UDP: аудит недоступен: $VOICE_AUDIT_DETAIL"
                             ;;
                     esac
@@ -465,23 +468,20 @@ EOF
                     return 0
                 else
                     VOICE_RESULT='FAIL'
-                    VOICE_FLAG=1
+                    VOICE_FLAG=2
                     VOICE_DETAIL='Game Filter UDP: не удалось перезапустить движок'
                 fi
                 restore_game_filter
             fi
             ;;
         fail)
-            VOICE_AUDIT_RAN=1
             VOICE_RESULT='FAIL'
-            VOICE_FLAG=1
+            VOICE_FLAG=2
             VOICE_DETAIL=$VOICE_AUDIT_DETAIL
             ;;
         *)
-            VOICE_AUDIT_DISABLED=1
-            VOICE_AUDIT_REASON="аудит голоса недоступен: $VOICE_AUDIT_DETAIL"
-            VOICE_DETAIL=$VOICE_AUDIT_REASON
-            printf '%-34s %s\n' "$STRATEGY_NAME" "$VOICE_AUDIT_REASON" >>"$TMP/errors"
+            VOICE_DETAIL="аудит голоса недоступен: $VOICE_AUDIT_DETAIL"
+            printf '%-34s %s\n' "$STRATEGY_NAME" "$VOICE_DETAIL" >>"$TMP/errors"
             ;;
     esac
     return 0
@@ -532,6 +532,7 @@ EOF
 {
     /bin/date '+%Y-%m-%d %H:%M:%S %z'
     if [ "$TLS13" -eq 1 ]; then printf 'TLS1.3: yes\n'; else printf 'TLS1.3: no\n'; fi
+    printf 'IPSet: %s\n' "${ORIGINAL_IPSET:-none}"
     printf '\nIP:\n'
 } | append_report
 
@@ -567,16 +568,11 @@ STRATEGY_TOTAL=$(/usr/bin/wc -l <"$SOURCE/strategies.tsv" | /usr/bin/tr -d ' ')
 MAX_TOTAL=$((AVAILABLE_COUNT * (3 + TLS13)))
 VOICE_GF_OVERLAP=0
 if game_filter_udp_covers_voice; then VOICE_GF_OVERLAP=1; fi
-if [ -z "$PHYS_IFACE" ]; then
-    VOICE_AUDIT_DISABLED=1
-    VOICE_AUDIT_REASON='не найден сетевой интерфейс по умолчанию'
-fi
 if [ "$AVAILABLE_COUNT" -eq 0 ]; then
     printf 'Нет доступных IP\n' | append_report
 fi
 while IFS="$TAB" read -r STRATEGY_ID STRATEGY_NAME; do
     [ -n "$STRATEGY_ID" ] || continue
-    [ "$AVAILABLE_COUNT" -gt 0 ] || break
     if cancel_requested; then CANCELLED=1; break; fi
     if [ "$GAME_FILTER_DIRTY" -eq 1 ]; then restore_game_filter; fi
     STRATEGY_NUMBER=$((STRATEGY_NUMBER + 1))
@@ -633,7 +629,7 @@ EOF
     ROW=$(printf '%-34s %-5s %7s %7s %7s %7s %7s' "$STRATEGY_NAME" "$VOICE_RESULT" "$SCORE/$TOTAL" "$PING_OK/$AVAILABLE_COUNT" "$HTTP_OK/$AVAILABLE_COUNT" "$TLS12_OK/$AVAILABLE_COUNT" "$TLS13_TEXT")
     printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$SCORE" "$TLS_SCORE" "$STRATEGY_NUMBER" "$STRATEGY_ID" "$TOTAL" "$VOICE_FLAG" "$ROW" >>"$TMP/table"
     printf '%s\t%s\t%s\n' "$STRATEGY_NAME" "$VOICE_RESULT" "$VOICE_DETAIL" >>"$TMP/voice-lines"
-    if [ "$VOICE_FLAG" -eq 0 ]; then
+    if [ "$VOICE_FLAG" -eq 0 ] && [ "$AVAILABLE_COUNT" -gt 0 ]; then
         if [ "$SCORE" -gt "$BEST_SCORE" ] || { [ "$SCORE" -eq "$BEST_SCORE" ] && [ "$TLS_SCORE" -gt "$BEST_TLS" ]; }; then
             BEST_SCORE=$SCORE
             BEST_TLS=$TLS_SCORE
@@ -651,14 +647,14 @@ if [ -s "$TMP/table" ]; then
         /usr/bin/sort -t "$TAB" -k6,6n -k1,1nr -k2,2nr -k3,3n "$TMP/table" | /usr/bin/cut -f7-
     } | append_report
     # Машиночитаемый порядок для меню приложения: id, score, total.
-    # Стратегии, провалившие аудит голоса, идут после прошедших.
+    # Прошедшие аудит идут первыми; неизвестный результат перед FAIL.
     /usr/bin/sort -t "$TAB" -k6,6n -k1,1nr -k2,2nr -k3,3n "$TMP/table" |
         /usr/bin/awk -F "$TAB" '{ print $4 "\t" $1 "\t" $5 }' |
         write_user_file "$RANKING" || true
 fi
 if [ -s "$TMP/voice-lines" ]; then
     {
-        printf '\nАудит голоса через движок (UDP 19294-19344, 50000-50100; цель %s:%s):\n' "$VOICE_AUDIT_IP" "$VOICE_AUDIT_PORT"
+        printf '\nИсходящий синтетический аудит (не проверяет приём звука; цель %s:%s):\n' "$VOICE_AUDIT_IP" "$VOICE_AUDIT_PORT"
         if [ "$VOICE_AUDIT_DISABLED" -eq 1 ]; then
             printf '  %s\n' "${VOICE_AUDIT_REASON:-аудит не выполнялся}"
         fi
@@ -673,7 +669,7 @@ if [ "$CANCELLED" -eq 1 ] || cancel_requested; then
     printf '\nОстановлено\n' | append_report
 elif [ "$BEST_SCORE" -ge 0 ]; then
     printf '\nЛучшая: %s (%s/%s)\n' "$BEST_NAMES" "$BEST_SCORE" "$MAX_TOTAL" | append_report
-elif [ "$VOICE_AUDIT_RAN" -eq 1 ] && [ "$AVAILABLE_COUNT" -gt 0 ]; then
+elif [ "$AVAILABLE_COUNT" -gt 0 ]; then
     printf '\nЛучшая: не определена (ни одна стратегия не прошла аудит голоса)\n' | append_report
 else
     printf '\nЛучшая: не определена\n' | append_report

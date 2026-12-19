@@ -30,12 +30,7 @@
 
 typedef struct {
     int total;
-    int blob;
-    int game;
     int orig;
-    int other;
-    int wrong_port;
-    int other_len;
     char order[MAX_PACKETS + 2];
 } phase_result_t;
 
@@ -43,6 +38,16 @@ static uint8_t *g_blob;
 static size_t g_blob_len;
 static uint8_t *g_game;
 static size_t g_game_len;
+static struct {
+    char code;
+    const char *filename;
+    uint8_t *data;
+    size_t len;
+} g_extra[] = {
+    {'S', "stun.bin", NULL, 0},
+    {'Q', "quic_initial_www_google_com_2.bin", NULL, 0},
+    {'R', "quic_initial_www_google_com_3.bin", NULL, 0},
+};
 static char g_failure[4096];
 
 static uint64_t now_ms(void)
@@ -94,22 +99,26 @@ static const char *base_name(const char *path)
     return slash ? slash + 1 : path;
 }
 
-static void load_game_blob(const char *blob_path)
+static int load_related_blob(const char *blob_path, const char *filename,
+    uint8_t **data, size_t *len)
 {
-    const char *name = base_name(blob_path);
-    size_t dir_len = (size_t)(name - blob_path);
-    const char *game_name = "ACTIVE_GAME_UDP.bin";
-    char *path = malloc(dir_len + strlen(game_name) + 2);
-    if (!path) return;
-    if (dir_len) {
-        memcpy(path, blob_path, dir_len);
-        path[dir_len] = '\0';
-        strcat(path, game_name);
-    } else {
-        strcpy(path, game_name);
-    }
-    load_file(path, &g_game, &g_game_len);
+    size_t dir_len = (size_t)(base_name(blob_path) - blob_path);
+    char *path = malloc(dir_len + strlen(filename) + 1);
+    if (!path) return -1;
+    memcpy(path, blob_path, dir_len);
+    strcpy(path + dir_len, filename);
+    int result = load_file(path, data, len);
     free(path);
+    return result;
+}
+
+static char classify_extra(const uint8_t *data, size_t len)
+{
+    for (size_t i = 0; i < sizeof(g_extra) / sizeof(g_extra[0]); i++) {
+        if (g_extra[i].data && len == g_extra[i].len &&
+            !memcmp(data, g_extra[i].data, len)) return g_extra[i].code;
+    }
+    return '?';
 }
 
 static void build_media(uint8_t *buf, size_t len, uint32_t salt)
@@ -195,22 +204,19 @@ static void parse_frame(const uint8_t *frame, size_t caplen,
     size_t len = (size_t)ulen - 8;
     const uint8_t *data = udp + 8;
 
+    // Concurrent Discord sessions may use the same server endpoint.
+    if (sport != expected_sport) return;
     res->total++;
-    if (sport != expected_sport) res->wrong_port++;
     if (res->total <= MAX_PACKETS) {
         if (g_blob && len == g_blob_len && memcmp(data, g_blob, len) == 0) {
-            res->blob++;
             res->order[res->total - 1] = 'B';
         } else if (g_game && len == g_game_len && memcmp(data, g_game, len) == 0) {
-            res->game++;
             res->order[res->total - 1] = 'G';
         } else if (len == payload_len && memcmp(data, payload, len) == 0) {
             res->orig++;
             res->order[res->total - 1] = 'O';
         } else {
-            res->other++;
-            if (!res->other_len) res->other_len = (int)len;
-            res->order[res->total - 1] = '?';
+            res->order[res->total - 1] = classify_extra(data, len);
         }
     }
 }
@@ -222,8 +228,16 @@ static int send_and_capture(pcap_t *capture, int capture_fd, int sock,
     memset(res, 0, sizeof(*res));
     struct pcap_pkthdr *header;
     const u_char *frame;
-    while (pcap_next_ex(capture, &header, &frame) == 1) {}
+    // Bound draining even while an unrelated call uses this endpoint.
+    uint64_t drain_start = now_ms();
+    while (now_ms() - drain_start < IDLE_MS &&
+        pcap_next_ex(capture, &header, &frame) == 1) {}
 
+    struct pcap_stat before, after;
+    if (pcap_stats(capture, &before) < 0) {
+        add_failure("capture stats: %s", pcap_geterr(capture));
+        return -1;
+    }
     ssize_t sent = sendto(sock, payload, payload_len, 0,
         (const struct sockaddr *)dst, sizeof(*dst));
     if (sent != (ssize_t)payload_len) {
@@ -233,19 +247,18 @@ static int send_and_capture(pcap_t *capture, int capture_fd, int sock,
 
     uint64_t start = now_ms(), last = start;
     for (;;) {
-        int got = 0;
         int status;
         while ((status = pcap_next_ex(capture, &header, &frame)) == 1) {
-            got = 1;
-            last = now_ms();
+            int previous = res->total;
             parse_frame(frame, header->caplen, dst, ntohs(dst->sin_port),
                 sport, payload, payload_len, res);
+            if (res->total != previous) last = now_ms();
+            if (now_ms() - start >= MAX_WAIT_MS) break;
         }
         if (status == -1) {
             add_failure("capture: %s", pcap_geterr(capture));
             return -1;
         }
-        (void)got;
         uint64_t now = now_ms();
         if (res->total > 0 && now - last >= IDLE_MS) break;
         if (now - start >= MAX_WAIT_MS) break;
@@ -255,75 +268,30 @@ static int send_and_capture(pcap_t *capture, int capture_fd, int sock,
         pfd.revents = 0;
         poll(&pfd, 1, 50);
     }
+    if (pcap_stats(capture, &after) < 0 || after.ps_drop != before.ps_drop ||
+        after.ps_ifdrop != before.ps_ifdrop) {
+        add_failure("capture lost packets; result unavailable");
+        return -1;
+    }
     return 0;
 }
 
-static void format_phase(char *buf, size_t size, const char *label,
-    const phase_result_t *res)
+static int check_phase(const char *label, const phase_result_t *res,
+    const char *expected_fakes)
 {
-    int used = snprintf(buf, size, "%s: %d (", label, res->total);
-    int first = 1;
-    if (res->blob) {
-        used += snprintf(buf + used, size > (size_t)used ? size - used : 0,
-            "%s%d ACTIVE_DISCORD", first ? "" : ", ", res->blob);
-        first = 0;
-    }
-    if (res->game) {
-        used += snprintf(buf + used, size > (size_t)used ? size - used : 0,
-            "%s%d ACTIVE_GAME", first ? "" : ", ", res->game);
-        first = 0;
-    }
-    if (res->orig) {
-        used += snprintf(buf + used, size > (size_t)used ? size - used : 0,
-            "%s%d original", first ? "" : ", ", res->orig);
-        first = 0;
-    }
-    if (res->other) {
-        used += snprintf(buf + used, size > (size_t)used ? size - used : 0,
-            "%s%d extra", first ? "" : ", ", res->other);
-        first = 0;
-    }
-    if (first)
-        used += snprintf(buf + used, size > (size_t)used ? size - used : 0, "empty");
-    if (res->wrong_port)
-        used += snprintf(buf + used, size > (size_t)used ? size - used : 0,
-            ", source port changed");
-    used += snprintf(buf + used, size > (size_t)used ? size - used : 0, ")");
-    if (res->other_len)
-        used += snprintf(buf + used, size > (size_t)used ? size - used : 0,
-            ", extra first length %d", res->other_len);
-    (void)used;
+    size_t count = strlen(expected_fakes);
+    if (res->total == (int)count + 1 && res->orig == 1 &&
+        !memcmp(res->order, expected_fakes, count) && res->order[count] == 'O')
+        return 1;
+    add_failure("%s: expected %sO, observed %s (%d packets)", label,
+        expected_fakes, res->order, res->total);
+    return 0;
 }
 
-static int check_phase(const char *label, const phase_result_t *res,
-    int expected_fakes, int media)
+static int validate_expected(const char *expected)
 {
-    int ok;
-    if (media) {
-        ok = res->total == 1 && res->orig == 1 && res->blob == 0 &&
-            res->game == 0 && res->other == 0 && res->wrong_port == 0 &&
-            res->order[0] == 'O';
-    } else {
-        ok = res->orig == 1 && res->blob == expected_fakes &&
-            res->game == 0 && res->other == 0 && res->wrong_port == 0 &&
-            res->total == expected_fakes + 1;
-        if (ok) {
-            for (int i = 0; i < expected_fakes; i++)
-                if (res->order[i] != 'B') ok = 0;
-            if (res->order[expected_fakes] != 'O') ok = 0;
-        }
-    }
-    if (!ok) {
-        char text[512];
-        format_phase(text, sizeof(text), label, res);
-        if (media)
-            add_failure("%s, expected exactly 1 unchanged packet", text);
-        else
-            add_failure("%s, expected %d ACTIVE_DISCORD and 1 original", text,
-                expected_fakes);
-        return 0;
-    }
-    return 1;
+    return strlen(expected) < MAX_PACKETS &&
+        strspn(expected, "BSQR") == strlen(expected);
 }
 
 static int make_socket(uint16_t *sport)
@@ -364,17 +332,17 @@ int main(int argc, char **argv)
     if (argc != 9) {
         fprintf(stderr,
             "usage: voice-audit <iface> <dst-ip> <dst-port> <uid> <gid> "
-            "<blob> <ipdisc-fakes> <stun-fakes>\n");
+            "<blob> <ipdisc-sequence> <stun-sequence>\n");
         return 2;
     }
     const char *iface = argv[1];
     const char *ip_text = argv[2];
-    unsigned long port, uid, gid, ipdisc_fakes, stun_fakes;
+    unsigned long port, uid, gid;
+    const char *ipdisc_fakes = argv[7], *stun_fakes = argv[8];
     if (parse_u32(argv[3], 65535, &port) || port == 0 ||
         parse_u32(argv[4], 0x7fffffffUL, &uid) || uid == 0 ||
         parse_u32(argv[5], 0x7fffffffUL, &gid) ||
-        parse_u32(argv[7], 200, &ipdisc_fakes) ||
-        parse_u32(argv[8], 200, &stun_fakes)) {
+        !validate_expected(ipdisc_fakes) || !validate_expected(stun_fakes)) {
         printf("ERROR\tinvalid arguments\n");
         return 2;
     }
@@ -390,7 +358,17 @@ int main(int argc, char **argv)
         printf("ERROR\tcannot read ACTIVE_DISCORD blob\n");
         return 2;
     }
-    load_game_blob(argv[6]);
+    if (load_related_blob(argv[6], "ACTIVE_GAME_UDP.bin", &g_game, &g_game_len) < 0) {
+        printf("ERROR\tcannot read ACTIVE_GAME blob\n");
+        return 2;
+    }
+    for (size_t i = 0; i < sizeof(g_extra) / sizeof(g_extra[0]); i++) {
+        if (load_related_blob(argv[6], g_extra[i].filename, &g_extra[i].data,
+                &g_extra[i].len) < 0) {
+            printf("ERROR\tcannot read %s\n", g_extra[i].filename);
+            return 2;
+        }
+    }
 
     char errbuf[PCAP_ERRBUF_SIZE];
     pcap_t *capture = pcap_create(iface, errbuf);
@@ -499,9 +477,8 @@ int main(int argc, char **argv)
 
     if (send_and_capture(capture, capture_fd, media_sock, &dst, media_sport,
             media1, sizeof(media1), &res_media1) < 0) {
-        printf("ERROR\t%s\n", g_failure);
         failed = 2;
-    } else if (!check_phase("media-fresh", &res_media1, 0, 1)) {
+    } else if (!check_phase("media-fresh", &res_media1, "")) {
         failed = 1;
     }
     close(media_sock);
@@ -509,9 +486,16 @@ int main(int argc, char **argv)
     if (failed != 2) {
         if (send_and_capture(capture, capture_fd, ipdisc_sock, &dst, ipdisc_sport,
                 ipdisc, sizeof(ipdisc), &res_ipdisc) < 0) {
-            printf("ERROR\t%s\n", g_failure);
             failed = 2;
-        } else if (!check_phase("ipdisc", &res_ipdisc, (int)ipdisc_fakes, 0)) {
+        } else if (!check_phase("ipdisc", &res_ipdisc, ipdisc_fakes)) {
+            failed = 1;
+        }
+    }
+    if (failed != 2) {
+        if (send_and_capture(capture, capture_fd, ipdisc_sock, &dst, ipdisc_sport,
+                media2, sizeof(media2), &res_media2) < 0) {
+            failed = 2;
+        } else if (!check_phase("media-after-ipdisc", &res_media2, "")) {
             failed = 1;
         }
     }
@@ -520,9 +504,8 @@ int main(int argc, char **argv)
     if (failed != 2) {
         if (send_and_capture(capture, capture_fd, stun_sock, &dst, stun_sport,
                 stun, sizeof(stun), &res_stun) < 0) {
-            printf("ERROR\t%s\n", g_failure);
             failed = 2;
-        } else if (!check_phase("stun", &res_stun, (int)stun_fakes, 0)) {
+        } else if (!check_phase("stun", &res_stun, stun_fakes)) {
             failed = 1;
         }
     }
@@ -531,9 +514,8 @@ int main(int argc, char **argv)
     if (failed != 2) {
         if (send_and_capture(capture, capture_fd, stun_sock, &dst, stun_sport,
                 media2, sizeof(media2), &res_media2) < 0) {
-            printf("ERROR\t%s\n", g_failure);
             failed = 2;
-        } else if (!check_phase("media-flow", &res_media2, 0, 1)) {
+        } else if (!check_phase("media-after-stun", &res_media2, "")) {
             failed = 1;
         }
     }
@@ -543,12 +525,12 @@ int main(int argc, char **argv)
     free(g_blob);
     free(g_game);
 
-    if (failed == 2) return 2;
+    if (failed == 2) { printf("ERROR\t%s\n", g_failure); return 2; }
     if (failed == 1) {
         printf("FAIL\t%s\n", g_failure);
         return 1;
     }
-    printf("OK\tipdisc %d+1, stun %d+1, media 1+1\n",
-        (int)ipdisc_fakes, (int)stun_fakes);
+    printf("OK\tipdisc %sO, stun %sO, media fresh/after discovery/after STUN unchanged; outbound only\n",
+        ipdisc_fakes, stun_fakes);
     return 0;
 }
