@@ -19,6 +19,7 @@ VERSION=$(/usr/bin/plutil -extract CFBundleShortVersionString raw -o - "$ROOT/ma
 /bin/rm -rf "$BUILD"
 /bin/mkdir -p "$MACOS" "$RESOURCES" "$DIST"
 "$ROOT/macos/build-engine.sh"
+"$ROOT/macos/build-voice-audit.sh"
 "$SWIFTC" -O -parse-as-library -sdk "$SDK" -target x86_64-apple-macos14.0 -framework AppKit "$ROOT/macos/App/"*.swift -o "$BUILD/ZapretMac-x86_64"
 "$SWIFTC" -O -parse-as-library -sdk "$SDK" -target arm64-apple-macos14.0 -framework AppKit "$ROOT/macos/App/"*.swift -o "$BUILD/ZapretMac-arm64"
 /usr/bin/lipo -create "$BUILD/ZapretMac-x86_64" "$BUILD/ZapretMac-arm64" -output "$MACOS/ZapretMac"
@@ -28,9 +29,11 @@ VERSION=$(/usr/bin/plutil -extract CFBundleShortVersionString raw -o - "$ROOT/ma
 /usr/bin/ditto "$ROOT/macos/Payload" "$RESOURCES/Payload"
 /usr/bin/codesign --force --sign - "$BUILD/utunws"
 /bin/cp "$BUILD/utunws" "$RESOURCES/Payload/bin/utunws"
-/bin/chmod 755 "$MACOS/ZapretMac" "$RESOURCES/Payload/bin/utunws" "$RESOURCES/Payload/install.sh" "$RESOURCES/Payload/run.sh" "$RESOURCES/Payload/restart.sh" "$RESOURCES/Payload/stop.sh" "$RESOURCES/Payload/test-strategies.sh" "$RESOURCES/Payload/update-app.sh" "$RESOURCES/Payload/watchdog.sh"
+/bin/cp "$BUILD/voice-audit" "$RESOURCES/Payload/bin/voice-audit"
+/bin/chmod 755 "$MACOS/ZapretMac" "$RESOURCES/Payload/bin/utunws" "$RESOURCES/Payload/bin/voice-audit" "$RESOURCES/Payload/install.sh" "$RESOURCES/Payload/run.sh" "$RESOURCES/Payload/restart.sh" "$RESOURCES/Payload/stop.sh" "$RESOURCES/Payload/test-strategies.sh" "$RESOURCES/Payload/update-app.sh" "$RESOURCES/Payload/watchdog.sh"
 SIGN_IDENTITY=${ZAPRET_SIGN_IDENTITY:--}
 /usr/bin/codesign --force --sign "$SIGN_IDENTITY" "$RESOURCES/Payload/bin/utunws"
+/usr/bin/codesign --force --sign "$SIGN_IDENTITY" "$RESOURCES/Payload/bin/voice-audit"
 /usr/bin/codesign --force --options runtime --sign "$SIGN_IDENTITY" "$APP"
 /bin/rm -f "$DIST/ZapretMac-macOS-universal.zip"
 /usr/bin/ditto -c -k --sequesterRsrc --keepParent "$APP" "$DIST/ZapretMac-macOS-universal.zip"
@@ -45,5 +48,5 @@ if [ -n "${ZAPRET_INSTALLER_SIGN_IDENTITY:-}" ]; then
     set -- "$@" --sign "$ZAPRET_INSTALLER_SIGN_IDENTITY"
 fi
 /usr/bin/pkgbuild "$@" "$DIST/ZapretMac-$VERSION.pkg"
-/usr/bin/file "$MACOS/ZapretMac" "$RESOURCES/Payload/bin/utunws"
+/usr/bin/file "$MACOS/ZapretMac" "$RESOURCES/Payload/bin/utunws" "$RESOURCES/Payload/bin/voice-audit"
 /usr/bin/codesign --verify --deep --strict "$APP"

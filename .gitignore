@@ -1,3 +1,10 @@
 .DS_Store
 /build
 /dist
+
+# Local agent instructions
+/AGENTS.md
+/agents.md
+
+# Personal user lists
+*-user.txt
