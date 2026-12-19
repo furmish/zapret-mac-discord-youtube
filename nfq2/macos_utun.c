@@ -5,6 +5,7 @@
 #include <errno.h>
 #include <net/if_utun.h>
 #include <stdlib.h>
+#include <stdio.h>
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/kern_control.h>
@@ -45,6 +46,17 @@ int macos_utun_open(char *ifname, unsigned long ifname_size)
 		close(fd);
 		return -1;
 	}
+
+	// Allow a short burst of packets while the engine is processing a flow.
+	// Older kernels may reject the queue option; the default remains usable.
+	int receive_buffer = 256 * 1024;
+	if (setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &receive_buffer, sizeof(receive_buffer)) < 0)
+		perror("utun SO_RCVBUF");
+#ifdef UTUN_OPT_MAX_PENDING_PACKETS
+	uint32_t pending = 128;
+	if (setsockopt(fd, SYSPROTO_CONTROL, UTUN_OPT_MAX_PENDING_PACKETS, &pending, sizeof(pending)) < 0)
+		perror("utun UTUN_OPT_MAX_PENDING_PACKETS");
+#endif
 
 	socklen_t len = (socklen_t)ifname_size;
 	if (getsockopt(fd, SYSPROTO_CONTROL, UTUN_OPT_IFNAME, ifname, &len) < 0)

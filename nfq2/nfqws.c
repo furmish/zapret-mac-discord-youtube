@@ -646,6 +646,7 @@ static int dvt_main(void)
     char name[64], errbuf[PCAP_ERRBUF_SIZE];
     const char *physical = getenv("ZAPRET_IFACE");
     pcap_t *capture = NULL;
+    bool capture_pending = false;
 #endif
 	struct sockaddr_storage sa_from;
 	int fd[2] = { -1,-1 }; // 4,6
@@ -781,6 +782,16 @@ static int dvt_main(void)
 		FD_ZERO(&fdset);
 		for (i = 0; i < fdct; i++) FD_SET(fd[i], &fdset);
 
+#ifdef __APPLE__
+        // libpcap can still hold packets internally after its descriptor
+        // stops being readable. Poll without blocking after a full batch.
+        if (capture_pending)
+        {
+            struct timeval immediate = {0, 0};
+            r = select(fdmax, &fdset, NULL, NULL, &immediate);
+        }
+        else
+#endif
 		if (params.timers)
 		{
 			if (!bt_next) bt_next = TimerPoolNext(params.timers, &params.timers_dirty);
@@ -808,15 +819,21 @@ static int dvt_main(void)
 		lua_do_gc();
 		for (i = 0; i < fdct; i++)
 		{
-			if (FD_ISSET(fd[i], &fdset))
+			if (FD_ISSET(fd[i], &fdset)
+#ifdef __APPLE__
+                || (i == 1 && capture_pending)
+#endif
+            )
 			{
 #ifdef __APPLE__
                 if (i == 1)
                 {
                     struct pcap_pkthdr *header;
                     const u_char *ether;
-                    int status;
-                    while ((status = pcap_next_ex(capture, &header, &ether)) == 1)
+                    int status = 0;
+                    // Limit each capture batch so handshake observation cannot
+                    // starve outgoing media traffic under load.
+                    for (unsigned int n = 0; n < 64 && (status = pcap_next_ex(capture, &header, &ether)) == 1; n++)
                     {
                         if (header->caplen != header->len || header->len <= 14) continue;
                         size_t size = header->len - 14, modlen = sizeof(buf);
@@ -826,6 +843,7 @@ static int dvt_main(void)
                         processPacketData(&mark, physical, "", buf, size, buf, &modlen);
                     }
                     if (status < 0) goto exiterr;
+                    capture_pending = status == 1;
                     continue;
                 }
                 // 4-byte address family header plus a maximum-size IPv6
