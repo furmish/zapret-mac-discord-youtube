@@ -132,17 +132,7 @@ done
 
 IPSET_MODE=$(/usr/bin/tr -d '[:space:]' <"$DATA_ROOT/ipset-mode" 2>/dev/null || true)
 case "$IPSET_MODE" in
-    loaded)
-        if [ -s "$RUNTIME_LISTS/ipset-all.txt" ]; then
-            IPSET="$RUNTIME_LISTS/ipset-all.txt"
-        else
-            # An empty include list makes the engine treat every address as
-            # matching, turning "loaded" into the much broader "any". Fall
-            # back to the explicit none list instead.
-            IPSET="$BASE/ipset-none.txt"
-            log_warning 'ipset-all.txt is empty; using IPSet none instead of loaded'
-        fi
-        ;;
+    loaded) IPSET="$RUNTIME_LISTS/ipset-all.txt" ;;
     any) IPSET="$BASE/ipset-any.txt" ;;
     *) IPSET="$BASE/ipset-none.txt" ;;
 esac
