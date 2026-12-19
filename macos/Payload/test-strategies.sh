@@ -105,6 +105,13 @@ cancel_requested() {
     [ -e "$CANCEL" ]
 }
 
+# Only count a usable HTTP result. Authentication and not-found responses
+# are valid for some API roots; block/error/rate-limit pages are not.
+http_status_usable() {
+    case "$1" in 2[0-9][0-9]|3[0-9][0-9]|401|404) return 0 ;; esac
+    return 1
+}
+
 probe_direct() {
     HOST=$1
     IP=$2
@@ -119,7 +126,7 @@ probe_direct() {
     CODE=${2:-000}
     TOTAL=${3:-0}
     RANK=2
-    if [ "$STATUS" -eq 0 ] && [ "$CODE" != 000 ]; then
+    if [ "$STATUS" -eq 0 ] && http_status_usable "$CODE"; then
         RANK=0
     elif /usr/bin/awk -v value="$CONNECT" 'BEGIN { exit !(value > 0) }'; then
         RANK=1
@@ -205,7 +212,7 @@ curl_test() {
     IFS=$OLD_IFS
     CODE=${1:-000}
     TIME=${2:-0}
-    if [ "$STATUS" -eq 0 ] && [ "$CODE" != 000 ]; then
+    if [ "$STATUS" -eq 0 ] && http_status_usable "$CODE"; then
         printf 'OK\t%s\t%s\n' "$CODE" "$TIME" >"$OUT"
     else
         printf 'FAIL\t%s\t%s\t%s\n' "$CODE" "$TIME" "$STATUS" >"$OUT"
@@ -231,7 +238,7 @@ tls13_test() {
     IFS=$OLD_IFS
     CODE=${1:-000}
     TIME=${2:-0}
-    if [ "$STATUS" -eq 0 ] && [ "$CODE" != 000 ] &&
+    if [ "$STATUS" -eq 0 ] && http_status_usable "$CODE" &&
        /usr/bin/grep -q 'SSL connection using TLSv1\.3' "$ERR" 2>/dev/null; then
         printf 'OK\t%s\t%s\n' "$CODE" "$TIME" >"$OUT"
     else
@@ -514,24 +521,14 @@ if cancel_requested; then
     exit 0
 fi
 
+# Do not test remote TLS support before enabling the bypass. A DPI block
+# during this probe would incorrectly disable TLS 1.3 for every strategy.
 TLS13=0
-INDEX=0
-while IFS= read -r HOST; do
-    INDEX=$((INDEX + 1))
-    [ -s "$TMP/selected-$INDEX" ] || continue
-    IP=$(/usr/bin/awk -F "$(printf '\t')" '{print $3}' "$TMP/selected-$INDEX")
-    tls13_test "$HOST" "$IP" "$TMP/tls13-probe"
-    if [ "$(/usr/bin/awk -F "$(printf '\t')" '{print $1}' "$TMP/tls13-probe")" = OK ]; then
-        TLS13=1
-        break
-    fi
-done <<EOF
-$TARGETS
-EOF
+if run_user /usr/bin/curl --tls-max 1.3 --version >/dev/null 2>&1; then TLS13=1; fi
 
 {
     /bin/date '+%Y-%m-%d %H:%M:%S %z'
-    if [ "$TLS13" -eq 1 ]; then printf 'TLS1.3: yes\n'; else printf 'TLS1.3: no\n'; fi
+    if [ "$TLS13" -eq 1 ]; then printf 'TLS1.3: проверяется для каждой стратегии\n'; else printf 'TLS1.3: параметр недоступен в curl\n'; fi
     printf 'IPSet: %s\n' "${ORIGINAL_IPSET:-none}"
     printf '\nIP:\n'
 } | append_report
