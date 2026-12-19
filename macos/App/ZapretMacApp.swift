@@ -480,13 +480,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func selectProfileMode(_ sender: NSMenuItem) {
         guard let option = sender.representedObject as? [String] else { return }
         do {
-            try writeState(option[1], to: dataRoot.appendingPathComponent(option[0]))
-            // Both Game Filter profiles are guarded by --ipset, so with the
-            // default IPSet none they would silently match nothing.
+            let ipsetFile = dataRoot.appendingPathComponent("ipset-mode")
             if option[0] == "game-filter", option[1] != "disabled",
-               readState(from: dataRoot.appendingPathComponent("ipset-mode")) == "none" {
-                try writeState("loaded", to: dataRoot.appendingPathComponent("ipset-mode"))
+               readState(from: ipsetFile) == "none" {
+                // Game Filter uses the active IPSet. Changing the global
+                // setting also affects other profiles, so ask the user.
+                let alert = NSAlert()
+                alert.messageText = "Выберите IPSet для Game Filter"
+                alert.informativeText = "При IPSet None Game Filter не обрабатывает трафик. Включение IPSet Loaded также изменит обработку трафика других профилей."
+                alert.addButton(withTitle: "Включить Loaded")
+                alert.addButton(withTitle: "Отмена")
+                guard alert.runModal() == .alertFirstButtonReturn else { return }
+                try writeState("loaded", to: ipsetFile)
             }
+            try writeState(option[1], to: dataRoot.appendingPathComponent(option[0]))
             refreshMenu()
             applyIfRunning()
         } catch { showError(error.localizedDescription) }
