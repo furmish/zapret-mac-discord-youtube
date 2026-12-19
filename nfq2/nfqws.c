@@ -625,6 +625,20 @@ ex:
 #include <pcap/pcap.h>
 #include "macos_utun.h"
 #include "macsend.h"
+
+// A single rejected packet must not tear down every active connection.
+// A detached or invalid BPF descriptor, however, requires rebuilding the link.
+static bool macos_reinject(sa_family_t family, const void *packet, size_t length)
+{
+    static uint64_t rejected = 0;
+    if (macsend_packet(family, packet, length)) return true;
+    int error = errno;
+    rejected++;
+    if (rejected == 1 || !(rejected & (rejected - 1)))
+        DLOG_ERR("BPF reinject rejected %llu packet(s); last length=%zu: %s\n",
+                 (unsigned long long)rejected, length, strerror(error));
+    return error != EBADF && error != ENODEV && error != ENXIO;
+}
 #endif
 static int dvt_main(void)
 {
@@ -830,14 +844,14 @@ static int dvt_main(void)
                     // used to reassemble and modify packets. Pass it through
                     // untouched rather than exiting the engine on a packet
                     // it never needs to desync.
-                    if (!macsend_packet(family, packet, len)) { DLOG_PERROR("BPF reinject"); goto exiterr; }
+                    if (!macos_reinject(family, packet, len)) goto exiterr;
                     continue;
                 }
                 uint32_t mark = 0;
                 uint8_t verdict = processPacketData(&mark, name, physical, packet, len, buf, &modlen) & VERDICT_MASK;
                 if (verdict == VERDICT_DROP) continue;
-                if (!macsend_packet(family, verdict == VERDICT_PASS ? packet : buf, verdict == VERDICT_PASS ? len : modlen))
-                { DLOG_PERROR("BPF reinject"); goto exiterr; }
+                if (!macos_reinject(family, verdict == VERDICT_PASS ? packet : buf, verdict == VERDICT_PASS ? len : modlen))
+                    goto exiterr;
 #else
 				socklen = sizeof(sa_from);
 				while ((rd = recvfrom(fd[i], buf, sizeof(buf), 0, (struct sockaddr*)&sa_from, &socklen))<0 && errno==EINTR);
