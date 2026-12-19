@@ -128,14 +128,14 @@ GAME_TCP=12
 GAME_UDP=12
 if [ "$GAME_MODE" = tcp ] || [ "$GAME_MODE" = all ]; then
     if ! GAME_TCP=$(/bin/sh "$BASE/game-ports.sh" "$DATA_ROOT/game-ports-tcp"); then
-        GAME_TCP=1024-65535
-        log_warning 'game-ports-tcp is invalid; using 1024-65535'
+        GAME_TCP=12
+        log_warning 'game-ports-tcp is invalid; disabling TCP Game Filter'
     fi
 fi
 if [ "$GAME_MODE" = udp ] || [ "$GAME_MODE" = all ]; then
     if ! GAME_UDP=$(/bin/sh "$BASE/game-ports.sh" "$DATA_ROOT/game-ports-udp"); then
-        GAME_UDP=1024-65535
-        log_warning 'game-ports-udp is invalid; using 1024-65535'
+        GAME_UDP=12
+        log_warning 'game-ports-udp is invalid; disabling UDP Game Filter'
     fi
 fi
 /bin/sh "$BASE/render-profile.sh" "$BASE" "$RUNTIME_LISTS" "$IPSET" "$STRATEGY" "$WS_MODE" "$GAME_TCP" "$GAME_UDP" > /var/run/zapret-macos.conf

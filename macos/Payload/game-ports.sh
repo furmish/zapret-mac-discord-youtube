@@ -2,7 +2,9 @@
 # Return one validated, normalized port list from the per-user settings.
 # awk reads the data as text. No part of the list is evaluated as shell code.
 set -eu
-[ -f "$1" ] && [ ! -L "$1" ] || { echo 1024-65535; exit 0; }
+[ ! -L "$1" ] || exit 1
+[ -e "$1" ] || { echo 1024-65535; exit 0; }
+[ -f "$1" ] || exit 1
 /usr/bin/awk '
   NR == 1 {
     gsub(/ /, "")
