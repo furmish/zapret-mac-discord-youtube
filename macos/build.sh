@@ -30,7 +30,7 @@ VERSION=$(/usr/bin/plutil -extract CFBundleShortVersionString raw -o - "$ROOT/ma
 /usr/bin/codesign --force --sign - "$BUILD/utunws"
 /bin/cp "$BUILD/utunws" "$RESOURCES/Payload/bin/utunws"
 /bin/cp "$BUILD/voice-audit" "$RESOURCES/Payload/bin/voice-audit"
-/bin/chmod 755 "$MACOS/ZapretMac" "$RESOURCES/Payload/bin/utunws" "$RESOURCES/Payload/bin/voice-audit" "$RESOURCES/Payload/install.sh" "$RESOURCES/Payload/run.sh" "$RESOURCES/Payload/restart.sh" "$RESOURCES/Payload/stop.sh" "$RESOURCES/Payload/test-strategies.sh" "$RESOURCES/Payload/update-app.sh" "$RESOURCES/Payload/watchdog.sh"
+/bin/chmod 755 "$MACOS/ZapretMac" "$RESOURCES/Payload/bin/utunws" "$RESOURCES/Payload/bin/voice-audit" "$RESOURCES/Payload/install.sh" "$RESOURCES/Payload/run.sh" "$RESOURCES/Payload/restart.sh" "$RESOURCES/Payload/stop.sh" "$RESOURCES/Payload/test-strategies.sh" "$RESOURCES/Payload/voice-monitor.sh" "$RESOURCES/Payload/status.sh" "$RESOURCES/Payload/update-app.sh" "$RESOURCES/Payload/watchdog.sh"
 SIGN_IDENTITY=${ZAPRET_SIGN_IDENTITY:--}
 /usr/bin/codesign --force --sign "$SIGN_IDENTITY" "$RESOURCES/Payload/bin/utunws"
 /usr/bin/codesign --force --sign "$SIGN_IDENTITY" "$RESOURCES/Payload/bin/voice-audit"

@@ -71,6 +71,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var nextStatusCheck = Date.distantPast
     private var startStopItem = NSMenuItem()
     private var testItem = NSMenuItem()
+    private var monitorItem = NSMenuItem()
+    private var monitoringVoice = false
+    private var cancellingMonitor = false
     private var versionItem = NSMenuItem()
     private var strategyItems: [NSMenuItem] = []
     private var strategyMenu: NSMenu?
@@ -245,6 +248,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         testItem = NSMenuItem(title: "Тест стратегий", action: #selector(testStrategies), keyEquivalent: "")
         testItem.target = self
         menu.addItem(testItem)
+        monitorItem = NSMenuItem(title: "Диагностика голоса Discord…", action: #selector(monitorVoice), keyEquivalent: "")
+        monitorItem.target = self
+        menu.addItem(monitorItem)
         let openLists = NSMenuItem(title: "Открыть списки", action: #selector(openLists), keyEquivalent: "")
         openLists.target = self
         menu.addItem(openLists)
@@ -303,6 +309,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             testItem.title = "Тест стратегий"
         }
         testItem.isEnabled = testing ? !cancellingTest : editable
+        monitorItem.title = monitoringVoice
+            ? (cancellingMonitor ? "Сохранение диагностики…" : "Остановить диагностику голоса")
+            : "Диагностика голоса Discord…"
+        monitorItem.isEnabled = monitoringVoice ? !cancellingMonitor : editable && !testing
 
     }
 
@@ -618,6 +628,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard let message = try? String(contentsOf: file, encoding: .utf8), !message.isEmpty else { return }
         try? fileManager.removeItem(at: file)
         showError(message)
+    }
+
+    @objc private func monitorVoice() {
+        let report = dataRoot.appendingPathComponent("voice-monitor.txt")
+        let cancel = dataRoot.appendingPathComponent("voice-monitor-cancel")
+        if monitoringVoice {
+            do {
+                try Data().write(to: cancel, options: .atomic)
+                cancellingMonitor = true
+                refreshMenu()
+            } catch { showError(error.localizedDescription) }
+            return
+        }
+        guard !busy && !testing && !updating else { return }
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.messageText = "Диагностика голоса Discord"
+        alert.informativeText = "Начните или продолжите звонок. В течение двух минут будут записаны сетевые адреса, порты, размеры пакетов и состояние службы. Разговоры не записываются. Повторное нажатие завершит диагностику и откроет локальный отчёт."
+        alert.addButton(withTitle: "Начать")
+        alert.addButton(withTitle: "Отмена")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        try? fileManager.removeItem(at: report)
+        try? fileManager.removeItem(at: cancel)
+        monitoringVoice = true
+        cancellingMonitor = false
+        runPrivileged(.monitor) { [weak self] failure in
+            guard let self else { return }
+            self.monitoringVoice = false
+            self.cancellingMonitor = false
+            try? self.fileManager.removeItem(at: cancel)
+            self.refreshMenu()
+            if failure == nil { NSWorkspace.shared.open(report) }
+        }
     }
 
     @objc private func testStrategies() {
