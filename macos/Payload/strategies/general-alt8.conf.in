@@ -26,7 +26,7 @@
 --lua-desync=fake:blob=ACTIVE_DISCORD:repeats=6
 --new
 --name="Discord Media"
---filter-tcp=2053,2083,2087,2096,8443
+--filter-tcp=2048,2053,2083,2087,2096,8443
 --hostlist-domains=discord.media
 --payload=tls_client_hello
 --lua-desync=fake:blob=fake_default_tls:tcp_seq=2:tcp_ack=-66000:tcp_ts_up:repeats=6
