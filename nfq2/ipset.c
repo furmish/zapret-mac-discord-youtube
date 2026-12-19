@@ -253,8 +253,12 @@ static bool IpsetCheck_(
 				return false;
 		}
 	}
-	// old behavior compat: all include lists are empty means check passes
+	// An explicitly configured empty include list must match nothing on macOS.
+	#ifdef __APPLE__
+	if (!LIST_EMPTY(ips))
+	#else
 	if (!ipset_collection_is_empty(ips))
+	#endif
 	{
 		LIST_FOREACH(item, ips, next)
 		{
