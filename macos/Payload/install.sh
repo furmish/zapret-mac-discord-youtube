@@ -13,9 +13,16 @@ case "$DATA_ROOT" in
     *) echo 'invalid user data path'; exit 1 ;;
 esac
 
-/bin/launchctl bootout system/io.github.flowseal.zapretmac >/dev/null 2>&1 || true
+# Wait for the previous launchd generation before altering its runtime state.
+if /bin/launchctl print system/io.github.flowseal.zapretmac >/dev/null 2>&1; then
+    /bin/launchctl bootout system/io.github.flowseal.zapretmac
+fi
+if /bin/launchctl print system/io.github.flowseal.zapretmac >/dev/null 2>&1; then
+    echo 'Previous ZapretMac service is still loaded' >&2
+    exit 1
+fi
 /sbin/pfctl -a "$ANCHOR" -F all >/dev/null 2>&1 || true
-/usr/bin/pkill -9 -x utunws >/dev/null 2>&1 || true
+/bin/rm -f /var/run/zapret-macos.ready /var/run/zapret-macos.engine.pid
 /bin/mkdir -p "$DEST"
 # Keep runtime state that only exists in DEST: the copied lists and the logs
 # (launchd appends to zapret.log; run.sh rotates engine.log). A plain
@@ -42,10 +49,9 @@ while ! /bin/launchctl bootstrap system "$PLIST"; do
     fi
     sleep 0.5
 done
-/bin/launchctl kickstart -k system/io.github.flowseal.zapretmac
 
 I=0
-while ! /sbin/ifconfig utun50 >/dev/null 2>&1; do
+while ! /bin/sh "$DEST/status.sh"; do
     I=$((I + 1))
     if [ "$I" -gt 100 ]; then
         /bin/sh "$DEST/stop.sh"

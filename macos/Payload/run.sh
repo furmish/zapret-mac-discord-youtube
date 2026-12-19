@@ -6,6 +6,8 @@ BASE='/Library/Application Support/ZapretMac'
 ANCHOR=com.apple/zapret-macos
 TOKEN_FILE=/var/run/zapret-macos.pf-token
 KEEPINIT_FILE=/var/db/zapret-macos.keepinit
+PID_FILE=/var/run/zapret-macos.engine.pid
+READY_FILE=/var/run/zapret-macos.ready
 ENGINE_PID=
 WATCHDOG_PID=
 
@@ -36,17 +38,35 @@ release_pf_token() {
 
 cleanup() {
     trap - EXIT INT TERM HUP
+    /bin/rm -f "$READY_FILE"
     clear_intercept
     if [ -n "$WATCHDOG_PID" ]; then kill "$WATCHDOG_PID" >/dev/null 2>&1 || true; fi
     if [ -n "$ENGINE_PID" ]; then kill "$ENGINE_PID" >/dev/null 2>&1 || true; fi
     if [ -n "$WATCHDOG_PID" ]; then wait "$WATCHDOG_PID" >/dev/null 2>&1 || true; fi
     if [ -n "$ENGINE_PID" ]; then wait "$ENGINE_PID" >/dev/null 2>&1 || true; fi
+    /bin/rm -f "$PID_FILE"
     release_pf_token
 }
 
-trap cleanup EXIT INT TERM HUP
+trap cleanup EXIT
+trap 'exit 1' INT TERM HUP
+/bin/rm -f "$READY_FILE" "$PID_FILE"
 clear_intercept
-/usr/bin/pkill -9 -x utunws >/dev/null 2>&1 || true
+# Reclaim only a stale process belonging to this installation. Other
+# deployments of zapret2 must never be stopped by this supervisor.
+for pid in $(/bin/sh "$BASE/status.sh" --engine-pids); do
+    kill -9 "$pid" 2>/dev/null || true
+done
+# A different VPN may own this unit. Never configure a pre-existing tunnel.
+I=0
+while /sbin/ifconfig utun50 >/dev/null 2>&1; do
+    I=$((I + 1))
+    if [ "$I" -gt 30 ]; then
+        log_warning 'utun50 is occupied by another process'
+        exit 1
+    fi
+    sleep 0.1
+done
 
 PHYSICAL_IFACE=$(/sbin/route -n get default | /usr/bin/awk '/interface:/{print $2; exit}')
 GATEWAY=$(/sbin/route -n get default | /usr/bin/awk '/gateway:/{print $2; exit}')
@@ -142,6 +162,7 @@ if [ "$GAME_MODE" = udp ] || [ "$GAME_MODE" = all ]; then
     fi
 fi
 /bin/sh "$BASE/render-profile.sh" "$BASE" "$RUNTIME_LISTS" "$IPSET" "$STRATEGY" "$WS_MODE" "$GAME_TCP" "$GAME_UDP" > /var/run/zapret-macos.conf
+printf '%s\n' "--pidfile=$PID_FILE" >> /var/run/zapret-macos.conf
 
 
 # Both logs only grow, and every strategy change restarts the engine, so
@@ -165,11 +186,12 @@ export ZAPRET_UTUN_UNIT=51
 ENGINE_PID=$!
 
 I=0
-while ! /sbin/ifconfig utun50 >/dev/null 2>&1; do
+while [ "$(/bin/cat "$PID_FILE" 2>/dev/null || true)" != "$ENGINE_PID" ] || ! /sbin/ifconfig utun50 >/dev/null 2>&1; do
     I=$((I + 1))
     if ! kill -0 "$ENGINE_PID" 2>/dev/null || [ "$I" -gt 100 ]; then exit 1; fi
     sleep 0.1
 done
+kill -0 "$ENGINE_PID" 2>/dev/null || exit 1
 /sbin/ifconfig utun50 10.77.0.1 10.77.0.2 netmask 255.255.255.255 mtu "$PHYSICAL_MTU" up
 "$BASE/watchdog.sh" $$ "$ENGINE_PID" &
 WATCHDOG_PID=$!
@@ -210,6 +232,9 @@ fi
     write_rules inet 10.77.0.2
     if [ -n "$GATEWAY6_MAC" ] && [ "$PHYSICAL_MTU" -ge 1280 ]; then write_rules inet6 fd77:7a70:7265::2; fi
 } | /sbin/pfctl -a "$ANCHOR" -f -
+/bin/sh "$BASE/status.sh" --pf-only || { log_warning 'PF interception anchor is not attached'; exit 1; }
+kill -0 "$ENGINE_PID" 2>/dev/null || exit 1
+printf '%s\n' "$ENGINE_PID" > "$READY_FILE"
 
 # The gateway MAC and interface are captured once and baked into the pf
 # rules and the engine environment, so they cannot be updated in place.

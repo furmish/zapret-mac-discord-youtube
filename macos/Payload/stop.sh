@@ -5,17 +5,26 @@ ANCHOR=com.apple/zapret-macos
 TOKEN_FILE=/var/run/zapret-macos.pf-token
 KEEPINIT_FILE=/var/db/zapret-macos.keepinit
 CONFIG_FILE=/var/run/zapret-macos.conf
+BASE='/Library/Application Support/ZapretMac'
 status=0
 
 /bin/launchctl disable "$JOB" >/dev/null || status=1
 if /bin/launchctl print "$JOB" >/dev/null 2>&1; then
     /bin/launchctl bootout "$JOB" >/dev/null 2>&1 || true
 fi
+# Never clear the shared anchor while launchd can still start a new process.
+if /bin/launchctl print "$JOB" >/dev/null 2>&1; then
+    printf '%s\n' 'Сетевая служба ZapretMac всё ещё загружена.' >&2
+    exit 1
+fi
+/bin/rm -f /var/run/zapret-macos.ready /var/run/zapret-macos.engine.pid
 /sbin/pfctl -a "$ANCHOR" -F all >/dev/null 2>&1 || {
     printf '%s\n' 'Не удалось очистить правила PF ZapretMac.' >&2
     status=1
 }
-/usr/bin/pkill -9 -x utunws >/dev/null 2>&1 || true
+for pid in $(/bin/sh "$BASE/status.sh" --engine-pids); do
+    kill -9 "$pid" 2>/dev/null || true
+done
 
 if [ -s "$TOKEN_FILE" ]; then
     TOKEN=$(/bin/cat "$TOKEN_FILE" 2>/dev/null || true)
@@ -49,7 +58,7 @@ fi
 
 # Give the kernel time to release the tunnel after the engine exits.
 attempt=0
-while /usr/bin/pgrep -x utunws >/dev/null 2>&1 ||
+while /bin/sh "$BASE/status.sh" --engine-pids >/dev/null 2>&1 ||
       /sbin/ifconfig utun50 2>/dev/null | /usr/bin/grep -q 'inet 10[.]77[.]0[.]1 --> 10[.]77[.]0[.]2'; do
     attempt=$((attempt + 1))
     if [ "$attempt" -ge 30 ]; then

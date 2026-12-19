@@ -5,6 +5,15 @@ READY_FILE=/var/run/zapret-macos.ready
 JOB=system/io.github.flowseal.zapretmac
 ANCHOR=com.apple/zapret-macos
 
+engine_pids() {
+    /usr/bin/pgrep -f '^/Library/Application Support/ZapretMac/bin/utunws( |$)'
+}
+
+if [ "${1:-}" = --engine-pids ]; then
+    engine_pids
+    exit $?
+fi
+
 pf_ready() {
     /sbin/pfctl -s info 2>/dev/null | /usr/bin/grep -q '^Status: Enabled' || return 1
     # The anchor's contents alone do not prove that the main ruleset calls it.
@@ -19,13 +28,15 @@ if [ "${1:-}" = --pf-only ]; then
     pf_ready
     exit $?
 fi
-if ! /bin/launchctl print "$JOB" >/dev/null 2>&1; then
+if ! job=$(/bin/launchctl print "$JOB" 2>/dev/null); then
     exit 10
 fi
 pid=$(/bin/cat "$PID_FILE" 2>/dev/null) || exit 11
 case "$pid" in ''|*[!0-9]*) exit 11 ;; esac
 [ "$pid" -gt 1 ] && kill -0 "$pid" 2>/dev/null || exit 11
-[ "$(/bin/ps -p "$pid" -o comm= 2>/dev/null)" = '/Library/Application Support/ZapretMac/bin/utunws' ] || exit 11
+engine_pids | /usr/bin/grep -qx "$pid" || exit 11
+supervisor=$(printf '%s\n' "$job" | /usr/bin/awk '$1=="pid" && $2=="=" {print $3; exit}')
+[ -n "$supervisor" ] && [ "$(/bin/ps -p "$pid" -o ppid= | /usr/bin/tr -d '[:space:]')" = "$supervisor" ] || exit 11
 [ "$(/bin/cat "$READY_FILE" 2>/dev/null)" = "$pid" ] || exit 11
 /sbin/ifconfig utun50 2>/dev/null | /usr/bin/grep -q 'inet 10[.]77[.]0[.]1 --> 10[.]77[.]0[.]2' || exit 11
 pf_ready || exit 11
