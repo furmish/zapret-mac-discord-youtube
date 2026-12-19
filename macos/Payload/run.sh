@@ -17,7 +17,7 @@ case "$DATA_ROOT" in
 esac
 
 log_warning() {
-    printf 'run.sh: %s\n' "$*" >>"$BASE/engine.log" 2>/dev/null || true
+    printf '%s run.sh[%s]: %s\n' "$(/bin/date '+%Y-%m-%dT%H:%M:%S%z')" "$$" "$*" >>"$BASE/engine.log" 2>/dev/null || true
 }
 
 if [ -s "$KEEPINIT_FILE" ]; then
@@ -71,12 +71,15 @@ done
 
 PHYSICAL_IFACE=$(/sbin/route -n get default | /usr/bin/awk '/interface:/{print $2; exit}')
 GATEWAY=$(/sbin/route -n get default | /usr/bin/awk '/gateway:/{print $2; exit}')
-if [ -z "$PHYSICAL_IFACE" ] || [ -z "$GATEWAY" ]; then exit 1; fi
+if [ -z "$PHYSICAL_IFACE" ] || [ -z "$GATEWAY" ]; then
+    log_warning 'No usable IPv4 default route'
+    exit 1
+fi
 /sbin/ping -c 1 -t 1 "$GATEWAY" >/dev/null 2>&1 || true
 GATEWAY_MAC=$(/usr/sbin/arp -n "$GATEWAY" | /usr/bin/awk '/ at /{print $4; exit}')
 case "$GATEWAY_MAC" in
     *:*:*:*:*:*) ;;
-    *) exit 1 ;;
+    *) log_warning "Unable to resolve gateway $GATEWAY on $PHYSICAL_IFACE"; exit 1 ;;
 esac
 SOURCE_MAC=$(/sbin/ifconfig "$PHYSICAL_IFACE" 2>/dev/null | /usr/bin/awk '/ether /{print $2; exit}')
 PHYSICAL_MTU=$(/sbin/ifconfig "$PHYSICAL_IFACE" 2>/dev/null | /usr/bin/awk '{for (i=1;i<NF;i++) if ($i=="mtu") {print $(i+1); exit}}')
@@ -231,14 +234,18 @@ write_rules() {
 if [ -n "$GATEWAY6_MAC" ] && [ "$PHYSICAL_MTU" -ge 1280 ]; then
     /sbin/ifconfig utun50 inet6 fd77:7a70:7265::1 fd77:7a70:7265::2 prefixlen 128 alias
 fi
-{
-    write_local_bypass
-    write_rules inet 10.77.0.2
-    if [ -n "$GATEWAY6_MAC" ] && [ "$PHYSICAL_MTU" -ge 1280 ]; then write_rules inet6 fd77:7a70:7265::2; fi
-} | /sbin/pfctl -a "$ANCHOR" -f -
-/bin/sh "$BASE/status.sh" --pf-only || { log_warning 'PF interception anchor is not attached'; exit 1; }
-kill -0 "$ENGINE_PID" 2>/dev/null || exit 1
-printf '%s\n' "$ENGINE_PID" > "$READY_FILE"
+install_intercept() {
+    {
+        write_local_bypass
+        write_rules inet 10.77.0.2
+        if [ -n "$GATEWAY6_MAC" ] && [ "$PHYSICAL_MTU" -ge 1280 ]; then write_rules inet6 fd77:7a70:7265::2; fi
+    } | /sbin/pfctl -a "$ANCHOR" -f -
+    /bin/sh "$BASE/status.sh" --pf-only || { log_warning 'PF interception anchor is not attached'; exit 1; }
+    kill -0 "$ENGINE_PID" 2>/dev/null || exit 1
+    printf '%s\n' "$ENGINE_PID" > "$READY_FILE"
+}
+install_intercept
+log_warning "Engine $ENGINE_PID ready on $PHYSICAL_IFACE gateway $GATEWAY MTU $PHYSICAL_MTU"
 
 # The gateway MAC and interface are captured once and baked into the pf
 # rules and the engine environment, so they cannot be updated in place.
@@ -248,6 +255,7 @@ printf '%s\n' "$ENGINE_PID" > "$READY_FILE"
 # routing through a stale gateway after the network changed.
 # A clean stop goes through stop.sh, which disables the job first, so
 # these restarts never fight an intentional shutdown.
+SUSPENDED=0
 while kill -0 "$ENGINE_PID" 2>/dev/null; do
     sleep 2
     CURRENT_IFACE=$(/sbin/route -n get default 2>/dev/null | /usr/bin/awk '/interface:/{print $2; exit}')
@@ -270,7 +278,22 @@ while kill -0 "$ENGINE_PID" 2>/dev/null; do
        { [ -n "$CURRENT_MAC" ] && [ "$CURRENT_MAC" != "$GATEWAY_MAC" ]; } || \
        { [ -n "$CURRENT_SOURCE_MAC" ] && [ "$CURRENT_SOURCE_MAC" != "$SOURCE_MAC" ]; } || \
        { [ -n "$CURRENT_GATEWAY6_MAC" ] && [ "$CURRENT_GATEWAY6_MAC" != "$GATEWAY6_MAC" ]; }; then
+        if [ "$SUSPENDED" -eq 1 ]; then
+            log_warning "Network change confirmed; restart engine (interface=$CURRENT_IFACE gateway=$CURRENT_GATEWAY MTU=$CURRENT_MTU)"
+            exit 1
+        fi
+        log_warning 'Network change detected; temporarily suspend interception'
+        /bin/rm -f "$READY_FILE"
+        clear_intercept
+        SUSPENDED=1
+    elif [ "$SUSPENDED" -eq 1 ]; then
+        log_warning 'Original network restored; resume interception without restarting'
+        install_intercept
+        SUSPENDED=0
+    elif ! /bin/sh "$BASE/status.sh" --pf-only; then
+        log_warning 'PF disabled or interception rules removed; restart engine'
         exit 1
     fi
 done
+log_warning "Engine $ENGINE_PID exited; restart service"
 exit 1
