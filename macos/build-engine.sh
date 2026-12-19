@@ -14,7 +14,7 @@ for arch in arm64 x86_64; do
     ar rcs liblua.a ./*.o
     clang -target "$arch-apple-macos14.0" -O2 -Wno-address-of-packed-member \
         -include sys/random.h -Dst_mtim=st_mtimespec -I"$LUA" \
-        -DZAPRET_GH_VER=v1.0.7 -DZAPRET_GH_HASH=038c97e-macos \
+        -DZAPRET_GH_VER=v1.0.9 -DZAPRET_GH_HASH=7ed8910-macos \
         "$CORE"/*.c "$CORE"/crypto/*.c liblua.a -lz -lpcap -o "$OUT/utunws-$arch"
 done
 lipo -create "$OUT/utunws-arm64" "$OUT/utunws-x86_64" -output "$OUT/utunws"

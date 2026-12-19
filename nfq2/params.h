@@ -8,6 +8,7 @@
 #include "helpers.h"
 #include "sec.h"
 #include "timer.h"
+#include "applist.h"
 
 #include <sys/param.h>
 #include <sys/types.h>
@@ -54,6 +55,7 @@ extern const char *fake_http_request_default;
 extern const uint8_t fake_tls_clienthello_default[680];
 
 enum log_target { LOG_TARGET_CONSOLE=0, LOG_TARGET_FILE, LOG_TARGET_SYSLOG, LOG_TARGET_ANDROID };
+enum app_known_status { APP_ANY=0, APP_KNOWN=1, APP_UNKNOWN=2};
 
 struct desync_profile
 {
@@ -67,7 +69,7 @@ struct desync_profile
 	struct ipp_filters_head ipf;
 	uint64_t filter_l7;	// L7_PROTO_* bits
 
-#ifdef HAS_FILTER_SSID
+#if HAS_FILTER_SSID == 1
 	// per profile ssid filter
 	// annot use global filter because it's not possible to bind multiple instances to a single queue
 	// it's possible to run multiple winws2 instances on the same windivert filter, but it's not the case for linux
@@ -76,6 +78,11 @@ struct desync_profile
 #endif
 #ifdef __linux__
 	uint32_t filter_mark,filter_mark_mask;
+#endif
+#if HAS_APPLIST == 1
+	struct appfilter_head filter_applist;
+	bool filter_applist_neg;
+	enum app_known_status filter_app_status;
 #endif
 
 	// list of pointers to ipsets
@@ -100,6 +107,15 @@ struct desync_profile
 	bool b_hostlist_auto_retrans_maxseq, b_hostlist_auto_incoming_maxseq, b_hostlist_auto_retrans_reset;
 	bool b_hostlist_auto_udp_out, b_hostlist_auto_udp_in;
 	bool b_filter_l3, b_filter_l7;
+#if HAS_FILTER_SSID == 1
+	bool b_filter_ssid_neg;
+#endif
+#if HAS_APPLIST == 1
+	bool b_filter_applist_neg;
+#endif
+#ifdef __linux__
+	bool b_filter_mark;
+#endif
 };
 #define PROFILE_NAME(dp) ((dp)->name ? (dp)->name : "noname")
 
@@ -119,6 +135,7 @@ struct desync_profile_list *dp_list_search_name(struct desync_profile_list_head 
 void dp_entry_destroy(struct desync_profile_list *entry);
 void dp_list_destroy(struct desync_profile_list_head *head);
 bool dp_list_have_autohostlist(struct desync_profile_list_head *head);
+bool dp_empty_filter(const struct desync_profile *dp);
 void dp_init(struct desync_profile *dp);
 bool dp_fake_defaults(struct desync_profile *dp);
 void dp_clear(struct desync_profile *dp);
@@ -138,11 +155,11 @@ struct params_s
 	char debug_logfile[PATH_MAX];
 	bool debug;
 
-	bool daemon, intercept;
+	bool daemon, intercept, no_sandbox;
 	unsigned int fuzz;
 
 #ifdef __linux__
-	int qnum;
+	unsigned int qnum;
 #elif defined(BSD)
 	uint16_t port; // divert port
 #endif
@@ -185,8 +202,13 @@ struct params_s
 	t_conntrack conntrack;
 	bool ctrack_disable, server;
 
-#ifdef HAS_FILTER_SSID
+#if HAS_FILTER_SSID == 1
 	bool filter_ssid_present;
+#endif
+
+#if HAS_APPLIST == 1
+	struct applist_head applists;
+	bool applist_present;
 #endif
 
 	bool cache_hostname;
@@ -204,6 +226,7 @@ struct params_s
 
 	uint64_t lua_gc;
 	int ref_desync_ctx; // desync ctx userdata registry ref
+	struct s_lua_desync_context *desync_ctx_singleton;
 	lua_State *L;
 };
 

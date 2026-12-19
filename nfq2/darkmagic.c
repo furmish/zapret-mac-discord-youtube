@@ -18,6 +18,7 @@
 #include "helpers.h"
 #include "params.h"
 #include "nfqws.h"
+#include "applist.h"
 
 #ifdef __CYGWIN__
 #include "timer.h"
@@ -439,7 +440,7 @@ bool proto_check_ipv6_payload(const uint8_t *data, size_t len)
 }
 // move to transport protocol
 // proto_type = 0 => error
-void proto_skip_ipv6(const uint8_t **data, size_t *len, uint8_t *proto_type, bool *frag, uint16_t *frag_off)
+bool proto_skip_ipv6(const uint8_t **data, size_t *len, uint8_t *proto_type, bool *frag, uint16_t *frag_off)
 {
 	size_t hdrlen;
 	struct ip6_hdr *ip6 = (struct ip6_hdr*)*data;
@@ -448,7 +449,6 @@ void proto_skip_ipv6(const uint8_t **data, size_t *len, uint8_t *proto_type, boo
 	bool fr=false;
 	uint8_t HeaderType;
 
-	if (proto_type) *proto_type = 0; // put error in advance
 	if (frag) *frag = false;
 	if (frag_off) *frag_off = 0;
 
@@ -457,7 +457,7 @@ void proto_skip_ipv6(const uint8_t **data, size_t *len, uint8_t *proto_type, boo
 	plen = ntohs(ip6->ip6_ctlun.ip6_un1.ip6_un1_plen);
 	*data += sizeof(struct ip6_hdr); *len -= sizeof(struct ip6_hdr); // skip ipv6 base header
 	if (plen < *len) *len = plen;
-	while (*len && !(fr && fr_off)) // need at least one byte for NextHeader field. stop after fragment header if not first fragment
+	do
 	{
 		switch (HeaderType)
 		{
@@ -467,12 +467,12 @@ void proto_skip_ipv6(const uint8_t **data, size_t *len, uint8_t *proto_type, boo
 		case IPPROTO_MH: // mobility header
 		case IPPROTO_HIP: // Host Identity Protocol Version v2
 		case IPPROTO_SHIM6:
-			if (*len < 2) return; // error
+			if (*len < 2) return false; // error
 			hdrlen = 8 + ((*data)[1] << 3);
 			break;
 		case IPPROTO_FRAGMENT: // fragment. length fixed to 8, hdrlen field defined as reserved
 			hdrlen = 8;
-			if (*len < hdrlen) return; // error
+			if (*len < hdrlen) return false; // error
 			fr_off = ntohs(((struct ip6_frag*)*data)->ip6f_offlg & IP6F_OFF_MASK);
 			fr = ((struct ip6_frag*)*data)->ip6f_offlg & (IP6F_OFF_MASK|IP6F_MORE_FRAG);
 			if (frag_off) *frag_off = fr_off;
@@ -480,23 +480,25 @@ void proto_skip_ipv6(const uint8_t **data, size_t *len, uint8_t *proto_type, boo
 			break;
 		case IPPROTO_AH:
 			// special case. length in ah header is in 32-bit words minus 2
-			if (*len < 2) return; // error
+			if (*len < 2) return false; // error
 			hdrlen = 8 + ((*data)[1] << 2);
 			break;
-		case IPPROTO_NONE: // no next header
-			return; // error
 		default:
 			// we found some meaningful payload. it can be tcp, udp, icmp or some another exotic shit
-			if (proto_type) *proto_type = HeaderType;
-			return;
+			return true;
 		}
-		if (*len < hdrlen) return; // error
+		if (*len < hdrlen) return false; // error
 		HeaderType = **data;
+		if (proto_type) *proto_type = HeaderType;
 		// advance to the next header location
 		*len -= hdrlen;
 		*data += hdrlen;
-	}
-	// we have garbage
+		if (fr && fr_off) return true; // not 1st fragment. stop analyzing header chain
+	} while (*len);
+
+	// known extension header ends the packet
+	// to be valid it must have 59 (IPPROTO_NONE) in the next header field
+	return HeaderType == IPPROTO_NONE;
 }
 
 uint8_t *proto_find_ip6_exthdr(struct ip6_hdr *ip6, size_t len, uint8_t proto)
@@ -578,8 +580,19 @@ void proto_dissect_l3l4(const uint8_t *data, size_t len, struct dissect *dis, bo
 		p = data;
 		iplen = ntohs(((struct ip6_hdr*)data)->ip6_ctlun.ip6_un1.ip6_un1_plen) + sizeof(struct ip6_hdr);
 		if (iplen<len) dis->len_pkt = len = iplen;
-		proto_skip_ipv6(&data, &len, &dis->proto, &dis->frag, &dis->frag_off);
+
+		bool good = proto_skip_ipv6(&data, &len, &dis->proto, &dis->frag, &dis->frag_off);
 		dis->len_l3 = data-p;
+		if (!good)
+		{
+			// nothing to analyze further - it's garbage
+			dis->ip6 = NULL;
+			dis->proto = 0;
+			dis->len_l3 = 0;
+			dis->frag = false;
+			dis->frag_off = 0;
+			return;
+		}
 	}
 	else
 	{
@@ -1110,7 +1123,8 @@ bool win_sandbox(void)
 
 
 static HANDLE w_filter = NULL;
-static OVERLAPPED ovl = { .hEvent = NULL };
+static HANDLE ovl_event = NULL;
+static OVERLAPPED ovl;
 static const struct str_list_head *wlan_filter_ssid = NULL, *nlm_filter_net = NULL;
 static bool wlan_filter_ssid_neg = false, nlm_filter_net_neg = false;
 static DWORD logical_net_filter_tick=0;
@@ -1594,11 +1608,14 @@ void rawsend_cleanup(void)
 		WinDivertClose(w_filter);
 		w_filter=NULL;
 	}
-	if (ovl.hEvent)
+	if (ovl_event)
 	{
-		CloseHandle(ovl.hEvent);
-		ovl.hEvent=NULL;
+		CloseHandle(ovl_event);
+		ovl_event=NULL;
 	}
+#if defined(__CYGWIN__) && HAS_APPLIST == 1
+	app_cleanup();
+#endif
 }
 bool windivert_init(const char *filter, INT16 prio)
 {
@@ -1606,8 +1623,8 @@ bool windivert_init(const char *filter, INT16 prio)
 	w_filter = windivert_init_filter(filter, prio, 0);
 	if (w_filter)
 	{
-		ovl.hEvent = CreateEventW(NULL,FALSE,FALSE,NULL);
-		if (!ovl.hEvent)
+		ovl_event = CreateEventW(NULL,FALSE,FALSE,NULL);
+		if (!ovl_event)
 		{
 			w_win32_error = GetLastError();
 			rawsend_cleanup();
@@ -1667,6 +1684,8 @@ static bool windivert_recv_filter(HANDLE hFilter, uint8_t *packet, size_t *len, 
 		tmax = 0;
 	}
 
+	ZeroMemory(&ovl,sizeof(ovl));
+	ovl.hEvent = ovl_event;
 	wac = *wa_count * sizeof(WINDIVERT_ADDRESS);
 	if (WinDivertRecvEx(hFilter, packet, *len, &recv_len, 0, wa, &wac, &ovl))
 	{
@@ -1690,7 +1709,7 @@ static bool windivert_recv_filter(HANDLE hFilter, uint8_t *packet, size_t *len, 
 				else
 					twait = 50;
 				// make signals working
-				if (WaitForSingleObject(ovl.hEvent,twait)!=WAIT_TIMEOUT) break;
+				if (WaitForSingleObject(ovl_event, twait)!=WAIT_TIMEOUT) break;
 				if (windivert_recv_exit())
 					return false;
 				if (params.timers && !tmax)
@@ -2078,7 +2097,7 @@ bool rawsend_queue(struct rawpacket_queue *q)
 
 
 
-#if defined(HAS_FILTER_SSID) && defined(__linux__)
+#if HAS_FILTER_SSID == 1 && defined(__linux__)
 
 // linux-specific wlan retrieval implementation
 
@@ -2381,7 +2400,7 @@ bool wlan_info_get_rate_limited(void)
 #endif
 
 
-#ifdef HAS_FILTER_SSID
+#if HAS_FILTER_SSID == 1
 const char *wlan_ifname2ssid(const struct wlan_interface_collection *w, const char *ifname)
 {
 	int i;

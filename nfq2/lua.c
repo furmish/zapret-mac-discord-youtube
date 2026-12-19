@@ -887,6 +887,7 @@ static void lua_desync_ctx_create(lua_State *L)
 		luaL_getmetatable(L, "desync_ctx");
 		lua_setmetatable(L, -2);
 		params.ref_desync_ctx = luaL_ref(params.L, LUA_REGISTRYINDEX);
+		params.desync_ctx_singleton = ctx;
 
 		LUA_STACK_GUARD_LEAVE(L,0)
 	}
@@ -897,6 +898,7 @@ static void lua_desync_ctx_destroy(lua_State *L)
 	{
 		luaL_unref(L, LUA_REGISTRYINDEX, params.ref_desync_ctx);
 		params.ref_desync_ctx = 0;
+		params.desync_ctx_singleton = NULL;
 	}
 }
 
@@ -1711,9 +1713,9 @@ void lua_pushf_ctrack_pos(lua_State *L, const t_ctrack *ctrack, const t_ctrack_p
 		lua_pushf_lint(L,"seq", pos->seq_last);
 		lua_pushf_lint(L,"rseq", pos->seq_last - pos->seq0);
 		lua_pushf_bool(L,"rseq_over_2G", pos->rseq_over_2G);
-		lua_pushf_int(L,"pos", pos->pos - pos->seq0);
-		lua_pushf_int(L,"uppos", pos->uppos - pos->seq0);
-		lua_pushf_int(L,"uppos_prev", pos->uppos_prev - pos->seq0);
+		lua_pushf_lint(L,"pos", pos->pos - pos->seq0);
+		lua_pushf_lint(L,"uppos", pos->uppos - pos->seq0);
+		lua_pushf_lint(L,"uppos_prev", pos->uppos_prev - pos->seq0);
 		lua_pushf_int(L,"winsize", pos->winsize);
 		lua_pushf_int(L,"winsize_calc", pos->winsize_calc);
 		lua_pushf_int(L,"scale", pos->scale);
@@ -1747,12 +1749,13 @@ void lua_push_ctrack(lua_State *L, const t_ctrack *ctrack, const t_ctrack_positi
 		lua_pushliteral(L, "pos");
 		lua_createtable(L, 0, 5);
 
-		// orig, reply related to connection logical direction
-		// for tcp orig is client (who connects), reply is server (who listens). 
-		// for orig is the first seen party, reply is another party
 		lua_pushf_number(L, "dt",
 			(lua_Number)tpos->t_last.tv_sec - (lua_Number)ctrack->t_start.tv_sec +
 			(tpos->t_last.tv_nsec - ctrack->t_start.tv_nsec)/1000000000.);
+
+		// orig, reply related to connection logical direction
+		// for tcp orig is client (who connects), reply is server (who listens). 
+		// for orig is the first seen party, reply is another party
 
 		lua_pushliteral(L, "client");
 		lua_newtable(L);
@@ -1815,7 +1818,7 @@ bool lua_pushf_args(lua_State *L, const struct str2_list_head *args, int idx_des
 		val = arg->str2 ? arg->str2 : "";
 		if (subst_prefix)
 		{
-			if (val[0]=='\\' && (val[1]=='%' || val[1]=='#'))
+			if (val[0]=='\\' && (val[1]=='%' || val[1]=='#' || val[1]=='-' && val[2]=='#'))
 				// escape char
 				lua_pushf_str(L, var, val+1);
 			else if (val[0]=='%')
@@ -1826,9 +1829,9 @@ bool lua_pushf_args(lua_State *L, const struct str2_list_head *args, int idx_des
 					goto err;
 				}
 			}
-			else if (val[0]=='#')
+			else if (val[0]=='#' || val[0]=='-' && val[1]=='#')
 			{
-				if (!lua_push_blob(L, idx_desync, val+1))
+				if (!lua_push_blob(L, idx_desync, val+1+(val[0]=='-')))
 				{
 					lua_pop(L,2);
 					goto err;
@@ -1836,7 +1839,7 @@ bool lua_pushf_args(lua_State *L, const struct str2_list_head *args, int idx_des
 				lua_Integer len = lua_rawlen(L, -1);
 				lua_pop(L,1);
 				lua_pushstring(L, var);
-				lua_pushinteger(L, len);
+				lua_pushinteger(L, val[0]=='-' ? -len : len);
 				lua_tostring(L,-1); // force string type in arg
 				lua_rawset(L,-3);
 			}
@@ -2044,11 +2047,11 @@ bool lua_reconstruct_ip6hdr(lua_State *L, int idx, struct ip6_hdr *ip6, size_t *
 		case LUA_TNIL:
 			break;
 		case LUA_TNUMBER:
-			ip6->ip6_ctlun.ip6_un1.ip6_un1_plen = htons((uint16_t)luaL_checkinteger(L,-1));
+			ip6->ip6_ctlun.ip6_un1.ip6_un1_plen = htons((uint16_t)lua_tointeger(L,-1));
 			have_plen = true;
 			break;
 		default:
-			luaL_error(L,"reconstruct_ip6hdr: ip6_plen wrong type");
+			goto err;
 	}
 	lua_pop(L, 1);
 
@@ -2468,16 +2471,27 @@ bool lua_reconstruct_dissect(lua_State *L, int idx, uint8_t *buf, size_t *len, b
 	idx = lua_absindex(L, idx);
 
 	lua_getfield(L,idx,"frag_off");
-	if (lua_type(L,-1)!=LUA_TNIL)
-	{
-		luaL_checkinteger(L,-1); // verify type
-		frag = true;
-	}
-	else
-		frag = false;
+	frag = lua_type(L,-1)==LUA_TNUMBER;
 	lua_pop(L, 1);
 
-	if (frag) ip6_preserve_next = true; // there's no other source of next. no tcp, no udp, no icmp headers. just raw ip payload
+	if (!ip6_preserve_next)
+	{
+		if (frag)
+			ip6_preserve_next = true; // there's no other source of next. no tcp, no udp, no icmp headers. just raw ip payload
+		else if (last_proto==IPPROTO_NONE)
+		{
+			bool b;
+			const char * const * tbl, * const tbls[] = {"tcp","udp","icmp",NULL};
+			for (b=false,tbl=tbls;*tbl && !b;tbl++)
+			{
+				lua_getfield(L,idx,*tbl);
+				b = lua_type(L,-1)==LUA_TTABLE;
+				lua_pop(L, 1);
+			}
+			// force ip6_preserve_next if no known L4 headers exist
+			ip6_preserve_next = !b;
+		}
+	}
 
 	lua_getfield(L,idx,"ip");
 	l = left;
@@ -2530,6 +2544,16 @@ bool lua_reconstruct_dissect(lua_State *L, int idx, uint8_t *buf, size_t *len, b
 			lpayload = 0;
 		lua_pop(L, 1);
 		l = data-buf;
+
+		if (ip)
+		{
+			ip->ip_len = htons((uint16_t)l);
+			ip4_fix_checksum(ip);
+		}
+		else if (ip6)
+		{
+			ip6->ip6_ctlun.ip6_un1.ip6_un1_plen = htons((uint16_t)(l-sizeof(struct ip6_hdr)));
+		}
 	}
 	else
 	{
@@ -2628,7 +2652,14 @@ bool lua_reconstruct_dissect(lua_State *L, int idx, uint8_t *buf, size_t *len, b
 				}
 				udp->uh_ulen = htons((uint16_t)sz);
 				udp_fix_checksum(udp,l-l3,ip,ip6);
-				if (badsum) udp->uh_sum ^= 1 + (random() % 0xFFFF);
+				if (badsum)
+				{
+					// do not allow zero checksum
+					uint16_t old_sum = udp->uh_sum;
+					do
+						udp->uh_sum = 1 + (random() % 0xFFFF);
+					while(udp->uh_sum==old_sum);
+				}
 			}
 			else if (icmp)
 			{
@@ -2666,12 +2697,12 @@ bool lua_reconstruct_dissect(lua_State *L, int idx, uint8_t *buf, size_t *len, b
 		else if (ip6)
 		{
 			// data points to reconstructed packet's end
-			uint8_t *frag = proto_find_ip6_exthdr(ip6, l, IPPROTO_FRAGMENT);
-			if (frag)
+			struct ip6_frag *frag = (struct ip6_frag*)proto_find_ip6_exthdr(ip6, l, IPPROTO_FRAGMENT);
+			if (frag && (frag->ip6f_offlg & (IP6F_OFF_MASK|IP6F_MORE_FRAG)))
 			{
 				uint16_t plen = ntohs(ip6->ip6_ctlun.ip6_un1.ip6_un1_plen); // without ipv6 base header
-				uint16_t off = ntohs(((struct ip6_frag *)frag)->ip6f_offlg) & 0xFFF8;
-				uint8_t *endfrag = frag + 8;
+				uint16_t off = ntohs(frag->ip6f_offlg & IP6F_OFF_MASK);
+				uint8_t *endfrag = (uint8_t*)(frag + 1);
 				size_t size_unfragmentable = endfrag - (uint8_t*)ip6 - sizeof(struct ip6_hdr);
 
 				if (size_unfragmentable > plen)
@@ -2691,7 +2722,7 @@ bool lua_reconstruct_dissect(lua_State *L, int idx, uint8_t *buf, size_t *len, b
 			else
 				ip6->ip6_ctlun.ip6_un1.ip6_un1_plen = htons((uint16_t)(l-sizeof(struct ip6_hdr)));
 		}
-	}
+	} // frag
 
 	*len = l;
 	LUA_STACK_GUARD_LEAVE(L, 0)
@@ -3079,6 +3110,14 @@ static int luacall_conntrack_feed(lua_State *L)
 		{
 			lua_push_ctrack(L, ctrack, NULL, bReverse);
 			lua_pushboolean(L, !bReverse); // outgoing
+
+			t_lua_desync_context *ctx = params.desync_ctx_singleton;
+			if (!ctx->ctrack)
+			{
+				ctx->ctrack = ctrack;
+				ctx->incoming = bReverse;
+				DLOG("conntrack record created\n");
+			}
 		}
 		else
 			goto err;
@@ -3259,7 +3298,7 @@ static int lua_get_ifaddrs(lua_State *L)
 #endif
 					if (index) lua_pushf_int(L, "index", index);
 					lua_pushf_int(L, "flags", a->ifa_flags);
-#ifdef HAS_FILTER_SSID
+#if HAS_FILTER_SSID == 1
 					lua_pushf_str(L, "ssid", wlan_ssid_search_ifname(ifname));
 #endif
 					memset(ifr.ifr_name,0,sizeof(ifr.ifr_name));
@@ -3275,8 +3314,10 @@ static int lua_get_ifaddrs(lua_State *L)
 				lua_rawgeti(L,-1,li);
 				lua_pushf_ipaddr(L, "addr", a->ifa_addr);
 				lua_pushf_ipaddr(L, "netmask", a->ifa_netmask);
-				lua_pushf_ipaddr(L, "broadcast", a->ifa_broadaddr);
-				lua_pushf_ipaddr(L, "dst", a->ifa_dstaddr);
+				if (a->ifa_flags & IFF_BROADCAST)
+					lua_pushf_ipaddr(L, "broadcast", a->ifa_broadaddr);
+				else if (a->ifa_flags & IFF_POINTOPOINT)
+					lua_pushf_ipaddr(L, "dst", a->ifa_dstaddr);
 				lua_pop(L,3);
 			}
 		}
@@ -4183,8 +4224,9 @@ static int luaL_doZfile(lua_State *L, const char *filename)
 static bool lua_init_scripts(void)
 {
 	struct str_list *str;
-	int status;
+	int status, top;
 
+	top = lua_gettop(params.L);
 	LIST_FOREACH(str, &params.lua_init_scripts, next)
 	{
 		if (bQuit) return false;
@@ -4204,6 +4246,8 @@ static bool lua_init_scripts(void)
 			lua_perror(params.L);
 			return false;
 		}
+		// ignore all returned values
+		lua_settop(params.L, top);
 	}
 	return true;
 }
@@ -4219,7 +4263,6 @@ static void lua_sec_harden(void)
 	} bad[] = {
 		{"os","execute",NULL},
 		{"io","popen",NULL},
-		{"package","loadlib",NULL},
 		{"debug", NULL, NULL},
 		{"package", "loaded", "debug"}
 	};
@@ -4449,7 +4492,7 @@ static void lua_init_const(void)
 	DLOG("\nLUA NUMERIC:");
 	for (int i=0;i<sizeof(cuint)/sizeof(*cuint);i++)
 	{
-		lua_pushinteger(params.L, (lua_Integer)cuint[i].v);
+		lua_pushlint(params.L, cuint[i].v);
 		lua_setglobal(params.L, cuint[i].name);
 		DLOG(" %s", cuint[i].name);
 	}
@@ -4674,7 +4717,7 @@ bool lua_init(void)
 
 	LUA_STACK_GUARD_ENTER(params.L)
 
-	lua_sec_harden();
+	if (!params.no_sandbox) lua_sec_harden();
 	lua_init_blobs();
 	lua_init_const();
 	lua_init_functions();
