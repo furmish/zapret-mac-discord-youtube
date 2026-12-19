@@ -5,7 +5,7 @@ ANCHOR=com.apple/zapret-macos
 TOKEN_FILE=/var/run/zapret-macos.pf-token
 KEEPINIT_FILE=/var/db/zapret-macos.keepinit
 CONFIG_FILE=/var/run/zapret-macos.conf
-BASE='/Library/Application Support/ZapretMac'
+SCRIPT_DIR=$(CDPATH= cd -- "$(dirname "$0")" && pwd) || exit 1
 status=0
 
 /bin/launchctl disable "$JOB" >/dev/null || status=1
@@ -22,7 +22,7 @@ fi
     printf '%s\n' 'Не удалось очистить правила PF ZapretMac.' >&2
     status=1
 }
-for pid in $(/bin/sh "$BASE/status.sh" --engine-pids); do
+for pid in $(/bin/sh "$SCRIPT_DIR/status.sh" --engine-pids); do
     kill -9 "$pid" 2>/dev/null || true
 done
 
@@ -58,7 +58,7 @@ fi
 
 # Give the kernel time to release the tunnel after the engine exits.
 attempt=0
-while /bin/sh "$BASE/status.sh" --engine-pids >/dev/null 2>&1 ||
+while /bin/sh "$SCRIPT_DIR/status.sh" --engine-pids >/dev/null 2>&1 ||
       /sbin/ifconfig utun50 2>/dev/null | /usr/bin/grep -q 'inet 10[.]77[.]0[.]1 --> 10[.]77[.]0[.]2'; do
     attempt=$((attempt + 1))
     if [ "$attempt" -ge 30 ]; then
