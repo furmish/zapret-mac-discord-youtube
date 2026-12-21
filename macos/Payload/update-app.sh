@@ -20,7 +20,7 @@ USER_GID=$6
 
 INSTALL_DIR=/Library/ZapretMac
 TARGET_APP="$INSTALL_DIR/ZapretMac.app"
-SERVICE=io.github.flowseal.zapretmac.control
+SERVICE=io.github.furmish.zapretmac.control
 PLIST="/Library/LaunchDaemons/$SERVICE.plist"
 REPO=furmish/zapret-mac-discord-youtube
 ASSET=ZapretMac-macOS-universal.zip

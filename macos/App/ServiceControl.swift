@@ -28,7 +28,7 @@ enum ServiceOperation: String {
 }
 
 final class ServiceControl: NSObject, NSXPCListenerDelegate {
-    static let name = "io.github.flowseal.zapretmac.control"
+    static let name = "io.github.furmish.zapretmac.control"
     private static let installedApp = "/Library/ZapretMac/ZapretMac.app"
     private static let installedPayload = installedApp + "/Contents/Resources/Payload"
     private static let operations = DispatchQueue(label: name)

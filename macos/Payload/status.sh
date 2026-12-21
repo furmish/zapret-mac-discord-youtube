@@ -2,7 +2,7 @@
 # Exit 0 when interception is ready, 10 when stopped, 11 when incomplete.
 PID_FILE=/var/run/zapret-macos.engine.pid
 READY_FILE=/var/run/zapret-macos.ready
-JOB=system/io.github.flowseal.zapretmac
+JOB=system/io.github.furmish.zapretmac
 ANCHOR=com.apple/zapret-macos
 
 engine_pids() {

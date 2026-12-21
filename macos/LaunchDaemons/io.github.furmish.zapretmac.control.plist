@@ -2,10 +2,10 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-    <key>Label</key><string>io.github.flowseal.zapretmac.control</string>
+    <key>Label</key><string>io.github.furmish.zapretmac.control</string>
     <key>ProgramArguments</key>
     <array><string>/Library/ZapretMac/ZapretMac.app/Contents/MacOS/ZapretMac</string><string>--service-control</string><string>INSTALL_UID</string></array>
     <key>MachServices</key>
-    <dict><key>io.github.flowseal.zapretmac.control</key><true/></dict>
+    <dict><key>io.github.furmish.zapretmac.control</key><true/></dict>
 </dict>
 </plist>

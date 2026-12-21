@@ -1,6 +1,6 @@
 #!/bin/sh
 
-JOB=system/io.github.flowseal.zapretmac
+JOB=system/io.github.furmish.zapretmac
 ANCHOR=com.apple/zapret-macos
 TOKEN_FILE=/var/run/zapret-macos.pf-token
 KEEPINIT_FILE=/var/db/zapret-macos.keepinit

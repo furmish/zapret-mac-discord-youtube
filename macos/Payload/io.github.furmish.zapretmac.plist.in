@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
     <key>Label</key>
-    <string>io.github.flowseal.zapretmac</string>
+    <string>io.github.furmish.zapretmac</string>
     <key>ProgramArguments</key>
     <array>
         <string>/Library/Application Support/ZapretMac/run.sh</string>

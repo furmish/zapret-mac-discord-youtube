@@ -4,7 +4,9 @@ set -eu
 SOURCE=$1
 DATA_ROOT=$2
 DEST='/Library/Application Support/ZapretMac'
-PLIST=/Library/LaunchDaemons/io.github.flowseal.zapretmac.plist
+PLIST=/Library/LaunchDaemons/io.github.furmish.zapretmac.plist
+LEGACY_PLIST=/Library/LaunchDaemons/io.github.flowseal.zapretmac.plist
+LEGACY_JOB=system/io.github.flowseal.zapretmac
 ANCHOR=com.apple/zapret-macos
 KEEPINIT_FILE=/var/db/zapret-macos.keepinit
 
@@ -14,13 +16,22 @@ case "$DATA_ROOT" in
 esac
 
 # Wait for the previous launchd generation before altering its runtime state.
-if /bin/launchctl print system/io.github.flowseal.zapretmac >/dev/null 2>&1; then
-    /bin/launchctl bootout system/io.github.flowseal.zapretmac
+if /bin/launchctl print system/io.github.furmish.zapretmac >/dev/null 2>&1; then
+    /bin/launchctl bootout system/io.github.furmish.zapretmac
 fi
-if /bin/launchctl print system/io.github.flowseal.zapretmac >/dev/null 2>&1; then
+if /bin/launchctl print system/io.github.furmish.zapretmac >/dev/null 2>&1; then
     echo 'Previous ZapretMac service is still loaded' >&2
     exit 1
 fi
+# The previous identifier's job must not survive next to the new one.
+if /bin/launchctl print "$LEGACY_JOB" >/dev/null 2>&1; then
+    /bin/launchctl bootout "$LEGACY_JOB"
+fi
+if /bin/launchctl print "$LEGACY_JOB" >/dev/null 2>&1; then
+    echo 'Previous ZapretMac service is still loaded' >&2
+    exit 1
+fi
+/bin/rm -f "$LEGACY_PLIST"
 /sbin/pfctl -a "$ANCHOR" -F all >/dev/null 2>&1 || true
 /bin/rm -f /var/run/zapret-macos.ready /var/run/zapret-macos.engine.pid
 /bin/mkdir -p "$DEST"
@@ -31,7 +42,7 @@ fi
 /usr/bin/touch "$DEST/ipset-any.txt"
 /usr/sbin/chown -R root:wheel "$DEST"
 /bin/chmod 755 "$DEST/install.sh" "$DEST/run.sh" "$DEST/restart.sh" "$DEST/stop.sh" "$DEST/test-strategies.sh" "$DEST/update-app.sh" "$DEST/watchdog.sh" "$DEST/bin/utunws" "$DEST/bin/voice-audit"
-/usr/bin/sed "s|@DATA_ROOT@|$DATA_ROOT|g" "$DEST/io.github.flowseal.zapretmac.plist.in" > "$PLIST"
+/usr/bin/sed "s|@DATA_ROOT@|$DATA_ROOT|g" "$DEST/io.github.furmish.zapretmac.plist.in" > "$PLIST"
 /usr/sbin/chown root:wheel "$PLIST"
 /bin/chmod 644 "$PLIST"
 if [ ! -s "$KEEPINIT_FILE" ]; then
@@ -39,7 +50,7 @@ if [ ! -s "$KEEPINIT_FILE" ]; then
     /bin/chmod 600 "$KEEPINIT_FILE"
 fi
 /usr/sbin/sysctl -w net.inet.tcp.keepinit=7000 >/dev/null
-/bin/launchctl enable system/io.github.flowseal.zapretmac
+/bin/launchctl enable system/io.github.furmish.zapretmac
 I=0
 while ! /bin/launchctl bootstrap system "$PLIST"; do
     I=$((I + 1))

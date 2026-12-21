@@ -43,7 +43,7 @@ PACKAGE_SCRIPTS="$BUILD/package-scripts"
 /usr/bin/install -m 755 "$ROOT/macos/Install ZapretMac.command" "$PACKAGE_SCRIPTS/install-zapretmac"
 /usr/bin/install -m 755 "$ROOT/macos/Package/postinstall" "$PACKAGE_SCRIPTS/postinstall"
 set -- --nopayload --scripts "$PACKAGE_SCRIPTS" \
-    --identifier io.github.flowseal.zapretmac.installer --version "$VERSION"
+    --identifier io.github.furmish.zapretmac.installer --version "$VERSION"
 if [ -n "${ZAPRET_INSTALLER_SIGN_IDENTITY:-}" ]; then
     set -- "$@" --sign "$ZAPRET_INSTALLER_SIGN_IDENTITY"
 fi

@@ -1,8 +1,8 @@
 #!/bin/sh
 set -eu
 
-PLIST=/Library/LaunchDaemons/io.github.flowseal.zapretmac.plist
-JOB=system/io.github.flowseal.zapretmac
+PLIST=/Library/LaunchDaemons/io.github.furmish.zapretmac.plist
+JOB=system/io.github.furmish.zapretmac
 BASE='/Library/Application Support/ZapretMac'
 PID_FILE=/var/run/zapret-macos.engine.pid
 if [ ! -f "$PLIST" ]; then exit 0; fi
