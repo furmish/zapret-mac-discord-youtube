@@ -9,6 +9,8 @@ FAKE_DISCORD = (p/'bin/ACTIVE_DISCORD_UDP.bin').read_bytes()
 FAKE_GAME = (p/'bin/ACTIVE_GAME_UDP.bin').read_bytes()
 # 66.22.176.0/24 is in default-lists/ipset-all.txt, so IPSet loaded matches it.
 VOICE_IP = '66.22.176.5'
+# Discord voice servers observed on Cloudflare (104.29.0.0/16).
+CLOUDFLARE_VOICE_IP = '104.29.132.139'
 VOICE_PORT = 50000
 GAME_PORT = 27015
 ALT_VOICE_PORT = 56000
@@ -356,6 +358,13 @@ def voice_and_game_strategy(ipdisc_expected,stun_expected,game_expected):
         check_frames('alternate-voice-port',frames,ipdisc_expected,voice_flow=True)
         frames = send_udp(tun,link,MEDIA_AFTER,50015,ALT_VOICE_PORT,1,11)
         check_frames('media-alternate-voice-port',frames,[MEDIA_AFTER],voice_flow=True)
+
+        frames = send_udp(tun,link,IPDISC,50016,ALT_VOICE_PORT,
+                          len(ipdisc_expected),12,dst=CLOUDFLARE_VOICE_IP)
+        check_frames('cloudflare-voice-port',frames,ipdisc_expected,voice_flow=True)
+        frames = send_udp(tun,link,MEDIA_AFTER,50016,ALT_VOICE_PORT,1,13,
+                          dst=CLOUDFLARE_VOICE_IP)
+        check_frames('media-cloudflare-voice-port',frames,[MEDIA_AFTER],voice_flow=True)
     return scenario
 
 
