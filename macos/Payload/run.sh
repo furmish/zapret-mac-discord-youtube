@@ -8,6 +8,8 @@ TOKEN_FILE=/var/run/zapret-macos.pf-token
 KEEPINIT_FILE=/var/db/zapret-macos.keepinit
 PID_FILE=/var/run/zapret-macos.engine.pid
 READY_FILE=/var/run/zapret-macos.ready
+UPLOAD_FILE=/var/run/zapret-macos.uploads
+UPLOAD_RULES=
 ENGINE_PID=
 WATCHDOG_PID=
 
@@ -26,6 +28,45 @@ fi
 
 clear_intercept() {
     /sbin/pfctl -a "$ANCHOR" -F all >/dev/null 2>&1 || true
+    /sbin/pfctl -a "$ANCHOR/uploads" -F rules >/dev/null 2>&1 || true
+    UPLOAD_RULES=
+}
+
+refresh_uploads() {
+    [ -s "$UPLOAD_FILE" ] || return 0
+    now=$(/bin/date +%s)
+    if [ -z "$UPLOAD_RULES" ]; then
+        # Avoid enumerating every TCP socket when there are no recent hints.
+        modified=$(/usr/bin/stat -f %m "$UPLOAD_FILE") || return 0
+        [ "$((now - modified))" -le 8 ] || return 0
+    fi
+    # Keep the regular PF rules in place during updates. A socket disappears
+    # from the child anchor once it leaves ESTABLISHED. No persistent states.
+    next_rules=$({
+        printf '%s\n' "$UPLOAD_RULES"
+        /usr/sbin/netstat -anlv -p tcp
+    } | /usr/bin/awk -v now="$now" -f "$BASE/upload-rules.awk" "$UPLOAD_FILE" -) || next_rules=
+    [ "$next_rules" != "$UPLOAD_RULES" ] || return 0
+    # Read old counters before PF replaces the child rules. Log aggregate
+    # traffic only, so actual matches can be distinguished from rule creation.
+    if [ -n "$UPLOAD_RULES" ]; then
+        totals=$(/sbin/pfctl -a "$ANCHOR/uploads" -v -s rules 2>/dev/null |
+            /usr/bin/awk '/Packets:.*Bytes:/ {
+                for (i=1; i<NF; i++) {
+                    if ($i=="Packets:") packets+=$(i+1)
+                    if ($i=="Bytes:") bytes+=$(i+1)
+                }
+                found=1
+            } END { if (found) printf "%.0f packets, %.0f bytes", packets, bytes }')
+        if [ -n "$totals" ]; then log_warning "Direct HTTPS traffic: $totals"; fi
+    fi
+    if printf '%s\n' "$next_rules" | /sbin/pfctl -q -a "$ANCHOR/uploads" -f -; then
+        UPLOAD_RULES=$next_rules
+        count=$(printf '%s\n' "$UPLOAD_RULES" | /usr/bin/awk 'NF { n++ } END { print n+0 }')
+        log_warning "Direct HTTPS uploads: $count"
+    else
+        log_warning 'Cannot update HTTPS upload rules'
+    fi
 }
 
 release_pf_token() {
@@ -58,7 +99,7 @@ cleanup() {
         fi
         wait "$ENGINE_PID" >/dev/null 2>&1 || true
     fi
-    /bin/rm -f "$PID_FILE"
+    /bin/rm -f "$PID_FILE" "$UPLOAD_FILE"
     release_pf_token
 }
 
@@ -190,7 +231,11 @@ export ZAPRET_IFACE="$PHYSICAL_IFACE"
 export ZAPRET_GATEWAY_MAC="$GATEWAY_MAC"
 export ZAPRET_GATEWAY6_MAC="$GATEWAY6_MAC"
 export ZAPRET_UTUN_UNIT=51
-"$BASE/bin/utunws" @/var/run/zapret-macos.conf >>"$BASE/engine.log" 2>&1 &
+# An inherited write-only file keeps the engine unprivileged. Its bounded
+# records contain only addresses and ports, and disappear with this service.
+/bin/rm -f "$UPLOAD_FILE"
+(umask 077; : >"$UPLOAD_FILE")
+ZAPRET_UPLOAD_FD=3 "$BASE/bin/utunws" @/var/run/zapret-macos.conf 3>"$UPLOAD_FILE" >>"$BASE/engine.log" 2>&1 &
 ENGINE_PID=$!
 
 I=0
@@ -247,6 +292,7 @@ install_intercept() {
     {
         printf 'table <zapret_discord_voice> const file "%s"\n' "$BASE/discord-voice-ips.txt"
         write_local_bypass
+        printf 'anchor "uploads" out quick on %s proto tcp from any to any port 443 user { >= 500 }\n' "$PHYSICAL_IFACE"
         write_rules inet 10.77.0.2
         if [ -n "$GATEWAY6_MAC" ] && [ "$PHYSICAL_MTU" -ge 1280 ]; then write_rules inet6 fd77:7a70:7265::2; fi
     } | /sbin/pfctl -a "$ANCHOR" -f -
@@ -267,7 +313,9 @@ log_warning "Engine $ENGINE_PID ready on $PHYSICAL_IFACE gateway $GATEWAY MTU $P
 # these restarts never fight an intentional shutdown.
 SUSPENDED=0
 while kill -0 "$ENGINE_PID" 2>/dev/null; do
-    sleep 2
+    sleep 1
+    if [ "$SUSPENDED" -eq 0 ]; then refresh_uploads; fi
+    sleep 1
     CURRENT_IFACE=$(/sbin/route -n get default 2>/dev/null | /usr/bin/awk '/interface:/{print $2; exit}')
     CURRENT_GATEWAY=$(/sbin/route -n get default 2>/dev/null | /usr/bin/awk '/gateway:/{print $2; exit}')
     CURRENT_MAC=$(/usr/sbin/arp -n "$GATEWAY" 2>/dev/null | /usr/bin/awk '/ at /{print $4; exit}')
@@ -303,6 +351,8 @@ while kill -0 "$ENGINE_PID" 2>/dev/null; do
     elif ! /bin/sh "$BASE/status.sh" --pf-only; then
         log_warning 'PF disabled or interception rules removed; restart engine'
         exit 1
+    else
+        refresh_uploads
     fi
 done
 log_warning "Engine $ENGINE_PID exited; restart service"

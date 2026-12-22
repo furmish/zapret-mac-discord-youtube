@@ -71,6 +71,10 @@ typedef struct
 
 	bool b_cutoff;				// mark for deletion
 	bool b_lua_in_cutoff,b_lua_out_cutoff;
+#ifdef __APPLE__
+	bool upload_reported;
+	bool window_profile_seen;
+#endif
 
 	t_l7proto l7proto;
 	bool l7proto_discovered;

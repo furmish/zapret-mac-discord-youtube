@@ -2,6 +2,10 @@
 
 #include <string.h>
 #include <errno.h>
+#ifdef __APPLE__
+#include <limits.h>
+#include <unistd.h>
+#endif
 
 #include "desync.h"
 #include "applist.h"
@@ -1527,6 +1531,50 @@ static bool dp_rediscovery(struct play_state *ps)
 }
 
 
+#ifdef __APPLE__
+// Only the supervisor can change PF. Report established HTTPS streams
+// after their ClientHello has been handled. Never publish hostnames.
+static void report_tls_upload(const struct play_state *ps)
+{
+	t_ctrack *track = ps->ctrack;
+	if (!track || ps->bReverseFixed || ps->sdport != 443 || track->upload_reported)
+		return;
+	// A cached GooglevideoWS SYN may have changed the negotiated window scale
+	// even if a later ClientHello selects a different profile on this IP.
+	if (!strcmp(PROFILE_NAME(ps->dp), "GooglevideoWS"))
+		track->window_profile_seen = true;
+	if (track->window_profile_seen || track->pos.state != ESTABLISHED ||
+	    track->l7proto != L7_TLS || ps->l7payload != L7P_UNKNOWN ||
+	    (ps->verdict & VERDICT_MASK) != VERDICT_PASS ||
+	    !(ps->dis->tcp->th_flags & TH_ACK) || !ReasmIsEmpty(&track->reasm_client))
+		return;
+	const t_ctrack_position *client = &track->pos.client;
+	uint32_t sent = client->seq_last - client->seq0;
+	if (sent < 16384 || sent >= 0x80000000u || client->pbcounter < 16384)
+		return;
+
+	track->upload_reported = true;
+	const char *descriptor = getenv("ZAPRET_UPLOAD_FD");
+	if (!descriptor || !*descriptor) return;
+	char *end;
+	long fd = strtol(descriptor, &end, 10);
+	if (*end || fd < 3 || fd > INT_MAX) return;
+
+	static unsigned int slot;
+	char src[INET6_ADDRSTRLEN], dst[INET6_ADDRSTRLEN], record[128];
+	ntop46((const struct sockaddr *)&ps->src, src, sizeof(src));
+	ntop46((const struct sockaddr *)&ps->dst, dst, sizeof(dst));
+	int n = snprintf(record, sizeof(record), "%lld %s.%u %s.443",
+	                 (long long)time(NULL), src, ntohs(ps->dis->tcp->th_sport), dst);
+	if (n < 0 || (size_t)n >= sizeof(record)) return;
+	memset(record + n, ' ', sizeof(record) - n);
+	record[sizeof(record) - 1] = '\n';
+	// One fixed-size write per connection, at most 8 KiB per service run.
+	if (pwrite((int)fd, record, sizeof(record), (slot++ % 64) * sizeof(record)) != sizeof(record))
+		DLOG_ERR("could not report TLS upload to supervisor\n");
+}
+#endif
+
 static uint8_t dpi_desync_tcp_packet_play(
 	unsigned int replay_piece, unsigned int replay_piece_count, size_t reasm_offset,
 	uint32_t fwmark,
@@ -1711,6 +1759,9 @@ rediscover:
 		goto pass_reasm_cancel;
 
 	ps.verdict = desync(ps.dp, fwmark, ifin, ifout, ps.bReverseFixed, ps.ctrack_replay, tpos, ps.l7payload, ps.l7proto, dis, ps.sdip4, ps.sdip6, ps.sdport, mod_pkt, len_mod_pkt, replay_piece, replay_piece_count, reasm_offset, rdata_payload, rlen_payload, NULL, 0);
+#ifdef __APPLE__
+	report_tls_upload(&ps);
+#endif
 
 pass:
 	return (!ps.bReverseFixed && (ps.verdict & VERDICT_MASK) == VERDICT_DROP) ? ct_new_postnat_fix(ps.ctrack, dis, mod_pkt, len_mod_pkt) : ps.verdict;

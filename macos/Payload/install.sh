@@ -33,7 +33,8 @@ if /bin/launchctl print "$LEGACY_JOB" >/dev/null 2>&1; then
 fi
 /bin/rm -f "$LEGACY_PLIST"
 /sbin/pfctl -a "$ANCHOR" -F all >/dev/null 2>&1 || true
-/bin/rm -f /var/run/zapret-macos.ready /var/run/zapret-macos.engine.pid
+/sbin/pfctl -a "$ANCHOR/uploads" -F rules >/dev/null 2>&1 || true
+/bin/rm -f /var/run/zapret-macos.ready /var/run/zapret-macos.engine.pid /var/run/zapret-macos.uploads
 /bin/mkdir -p "$DEST"
 # Keep runtime state that only exists in DEST: the copied lists and the logs
 # (launchd appends to zapret.log; run.sh rotates engine.log). A plain
