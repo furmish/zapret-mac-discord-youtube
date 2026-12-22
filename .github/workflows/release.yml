@@ -7,6 +7,10 @@ on:
         description: "Release tag, e.g. v1.0.0"
         required: true
         type: string
+      notes:
+        description: "Что изменилось для пользователей с последнего опубликованного релиза"
+        required: true
+        type: string
 
 permissions:
   actions: read
@@ -63,6 +67,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.tag }}
+          NOTES: ${{ inputs.notes }}
         run: |
           case "$TAG" in
             ''|*[!0-9A-Za-z.+_-]*) echo "Invalid release tag." >&2; exit 1 ;;
@@ -83,4 +88,5 @@ jobs:
             --repo "${{ github.repository }}" \
             --target "$SHA" \
             --title "$TAG" \
+            --notes="$NOTES" \
             --generate-notes
