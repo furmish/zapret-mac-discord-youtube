@@ -1537,23 +1537,26 @@ static bool dp_rediscovery(struct play_state *ps)
 static void report_tls_upload(const struct play_state *ps)
 {
 	t_ctrack *track = ps->ctrack;
-	if (!track || ps->bReverseFixed || ps->sdport != 443 || track->upload_reported)
+	if (!track || ps->bReverseFixed || ps->sdport != 443)
 		return;
 	// A cached GooglevideoWS SYN may have changed the negotiated window scale
 	// even if a later ClientHello selects a different profile on this IP.
 	if (!strcmp(PROFILE_NAME(ps->dp), "GooglevideoWS"))
 		track->window_profile_seen = true;
-	if (track->window_profile_seen || track->pos.state != ESTABLISHED ||
+	// A direct socket stops reaching utun. If payload returns after PF
+	// suspension or a missed socket snapshot, let the supervisor revalidate it.
+	uint64_t now = track->pos.t_last.tv_sec * 1000ULL + track->pos.t_last.tv_nsec / 1000000;
+	if (now < track->upload_retry_ms || track->window_profile_seen || track->pos.state != ESTABLISHED ||
 	    track->l7proto != L7_TLS || ps->l7payload != L7P_UNKNOWN ||
 	    (ps->verdict & VERDICT_MASK) != VERDICT_PASS ||
 	    !(ps->dis->tcp->th_flags & TH_ACK) || !ReasmIsEmpty(&track->reasm_client))
 		return;
 	const t_ctrack_position *client = &track->pos.client;
 	uint32_t sent = client->seq_last - client->seq0;
-	if (sent < 16384 || sent >= 0x80000000u || client->pbcounter < 16384)
+	if (client->pbcounter < 16384 || (!track->upload_retry_ms && (sent < 16384 || sent >= 0x80000000u)))
 		return;
 
-	track->upload_reported = true;
+	track->upload_retry_ms = now + 2000;
 	const char *descriptor = getenv("ZAPRET_UPLOAD_FD");
 	if (!descriptor || !*descriptor) return;
 	char *end;
@@ -1569,9 +1572,12 @@ static void report_tls_upload(const struct play_state *ps)
 	if (n < 0 || (size_t)n >= sizeof(record)) return;
 	memset(record + n, ' ', sizeof(record) - n);
 	record[sizeof(record) - 1] = '\n';
-	// One fixed-size write per connection, at most 8 KiB per service run.
+	// Fixed-size ring. A failed write must not disable later attempts.
 	if (pwrite((int)fd, record, sizeof(record), (slot++ % 64) * sizeof(record)) != sizeof(record))
+	{
+		track->upload_retry_ms = now + 1000;
 		DLOG_ERR("could not report TLS upload to supervisor\n");
+	}
 }
 #endif
 

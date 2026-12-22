@@ -42,10 +42,12 @@ refresh_uploads() {
     fi
     # Keep the regular PF rules in place during updates. A socket disappears
     # from the child anchor once it leaves ESTABLISHED. No persistent states.
-    next_rules=$({
+    # A failed netstat is not evidence that every socket closed. Keep PF
+    # unchanged on a failed or partial pipeline, and retry on the next tick.
+    next_rules=$(set -o pipefail; {
         printf '%s\n' "$UPLOAD_RULES"
         /usr/sbin/netstat -anlv -p tcp
-    } | /usr/bin/awk -v now="$now" -f "$BASE/upload-rules.awk" "$UPLOAD_FILE" -) || next_rules=
+    } | /usr/bin/awk -v now="$now" -f "$BASE/upload-rules.awk" "$UPLOAD_FILE" -) || return 0
     [ "$next_rules" != "$UPLOAD_RULES" ] || return 0
     # Read old counters before PF replaces the child rules. Log aggregate
     # traffic only, so actual matches can be distinguished from rule creation.

@@ -24,7 +24,7 @@ def rules(hints, connections, previous='', seconds=0):
     ], input=previous + '\n' + connections, text=True).strip()
 
 
-def stream(engine, family, host, port, hints):
+def stream(engine, family, host, port, hints, retry=False):
     src, dst = ('192.0.2.1', '192.0.2.2') if family == socket.AF_INET else ('2001:db8::1', '2001:db8::2')
     addresses = socket.inet_pton(family, src) + socket.inet_pton(family, dst)
     tun, child = socket.socketpair(type=socket.SOCK_DGRAM)
@@ -75,6 +75,16 @@ def stream(engine, family, host, port, hints):
                 assert packet.endswith(data)
                 if index == 9:
                     assert os.fstat(hints.fileno()).st_size == 0
+            if retry:
+                # The connection outlives its hint, then a snapshot drops it.
+                assert os.fstat(hints.fileno()).st_size == 128
+                os.pwrite(hints.fileno(), b'0'.ljust(127) + bytes([10]), 0)
+                send(data)
+                assert link.recv(65535).endswith(data)
+                assert os.fstat(hints.fileno()).st_size == 128
+                time.sleep(2.1)
+                send(data)
+                assert link.recv(65535).endswith(data)
         except Exception:
             log.seek(0)
             print(log.read().decode(errors='replace')[-1000:])
@@ -88,8 +98,8 @@ def stream(engine, family, host, port, hints):
 def verify(engine):
     for family, proto in ((socket.AF_INET, 'tcp4'), (socket.AF_INET6, 'tcp6')):
         with tempfile.NamedTemporaryFile() as hints:
-            src, dst = stream(engine, family, 'upload.example', 443, hints)
-            assert os.fstat(hints.fileno()).st_size == 128
+            src, dst = stream(engine, family, 'upload.example', 443, hints, retry=True)
+            assert os.fstat(hints.fileno()).st_size == 256
             row = f'{proto} 0 0 {src}.55555 {dst}.443 ESTABLISHED 5000 40000\n'
             result = rules(hints, row)
             assert f'from {src} port 55555 to {dst} port 443 flags A/SA no state' in result, result
@@ -112,3 +122,28 @@ def verify(engine):
 
 if __name__ == '__main__':
     verify(root / 'build/macos/test-engine')
+
+# A non-zero exit can follow a partial socket listing. It must not flush PF.
+with tempfile.TemporaryDirectory() as tmp:
+    body = (payload / 'run.sh').read_text()
+    refresh = body[body.index('refresh_uploads()'):body.index('release_pf_token()')]
+    refresh = refresh.replace('/usr/sbin/netstat', 'snapshot').replace('/sbin/pfctl', 'pf_mock')
+    script = '''
+set -eu
+UPLOAD_FILE="$1/hints"
+BASE="$2"
+ANCHOR=testing
+echo "1 unused unused" > "$UPLOAD_FILE"
+UPLOAD_RULES=old
+snapshot() { return "$rc"; }
+pf_mock() { cat >/dev/null; }
+log_warning() { :; }
+''' + refresh + '''
+rc=1
+refresh_uploads
+test "$UPLOAD_RULES" = old
+rc=0
+refresh_uploads
+test -z "$UPLOAD_RULES"
+'''
+    subprocess.run(['/bin/sh', '-c', script, 'test', tmp, payload], check=True, timeout=5)
