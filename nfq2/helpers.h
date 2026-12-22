@@ -84,9 +84,17 @@ typedef struct
 {
 	struct timespec mod_time;
 	off_t size;
+	uint64_t next_check_ms;
+	bool loaded;
 } file_mod_sig;
-#define FILE_MOD_COMPARE(ms1,ms2) (((ms1)->mod_time.tv_sec==(ms2)->mod_time.tv_sec) && ((ms1)->mod_time.tv_nsec==(ms2)->mod_time.tv_nsec) && ((ms1)->size==(ms2)->size))
+#define FILE_MOD_COMPARE(ms1,ms2) ((ms1)->loaded && (((ms1)->mod_time.tv_sec==(ms2)->mod_time.tv_sec) && ((ms1)->mod_time.tv_nsec==(ms2)->mod_time.tv_nsec) && ((ms1)->size==(ms2)->size)))
 #define FILE_MOD_RESET(ms) memset(ms,0,sizeof(file_mod_sig))
+static inline void file_mod_invalidate(file_mod_sig *ms)
+{
+	ms->size = -1;
+	ms->next_check_ms = 0;
+}
+bool file_mod_due(file_mod_sig *ms);
 bool file_mod_signature(const char *filename, file_mod_sig *ms);
 bool file_size(const char *filename, off_t *size);
 bool file_open_test(const char *filename, int flags);

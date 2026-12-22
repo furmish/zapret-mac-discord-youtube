@@ -140,6 +140,7 @@ static bool LoadIpset(struct ipset_file *hfile)
 {
 	if (hfile->filename)
 	{
+		if (!file_mod_due(&hfile->mod_sig)) return true;
 		file_mod_sig fsig;
 		if (!file_mod_signature(hfile->filename, &fsig))
 		{
@@ -154,15 +155,16 @@ static bool LoadIpset(struct ipset_file *hfile)
 			DLOG_PERROR("file_open_test");
 			goto unchanged;
 		}
-		// don't want to keep backup copy in memory - it will require *2 RAM. Problem on low-ram devices. It's better to fail ipset read than have OOM.
-		// if a file can be opened there're few chances it can't be read. fs corruption, disk error, deleted or made inaccessible between 2 syscals ?
-		// it's all hypotetically possible but very unlikely. but OOM is much more real problem on an embedded device if list is large enough
-		ipsetDestroy(&hfile->ipset);
-		if (!AppendIpset(&hfile->ipset, hfile->filename))
+		ipset updated = {0};
+		if (!AppendIpset(&updated, hfile->filename))
 		{
-			ipsetDestroy(&hfile->ipset);
-			return false;
+			ipsetDestroy(&updated);
+			if (!hfile->mod_sig.loaded) return false;
+			goto unchanged;
 		}
+		ipsetDestroy(&hfile->ipset);
+		hfile->ipset = updated;
+		fsig.next_check_ms = hfile->mod_sig.next_check_ms;
 		hfile->mod_sig=fsig;
 	}
 	return true;

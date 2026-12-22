@@ -17,6 +17,7 @@ clang -O2 -Wall -Wextra tests/voice-audit.c -lpcap -o build/macos/test-voice-aud
 build/macos/test-voice-audit
 python3 tests/voice-monitor.py
 python3 tests/reinject.py
+python3 tests/list-reload.py
 python3 tests/uploads.py
 python3 tests/profiles.py
 python3 tests/discord.py

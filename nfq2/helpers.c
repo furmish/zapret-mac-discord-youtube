@@ -426,6 +426,18 @@ bool file_size(const char *filename, off_t *size)
 	if (size) *size = st.st_size;
 	return true;
 }
+// Shared by all profiles referring to this file. file_mod_invalidate on SIGHUP
+// invalidates both the signature and the deadline, including after errors.
+bool file_mod_due(file_mod_sig *ms)
+{
+#ifdef __APPLE__
+	uint64_t now = boottime_ms();
+	if (now && now < ms->next_check_ms) return false;
+	ms->next_check_ms = now + 1000;
+#endif
+	return true;
+}
+
 bool file_mod_signature(const char *filename, file_mod_sig *ms)
 {
 	struct stat st;
@@ -436,6 +448,8 @@ bool file_mod_signature(const char *filename, file_mod_sig *ms)
 	}
 	ms->mod_time = st.st_mtim;
 	ms->size = st.st_size;
+	ms->loaded = true;
+	ms->next_check_ms = 0;
 	return true;
 }
 

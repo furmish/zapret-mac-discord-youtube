@@ -128,6 +128,7 @@ static bool LoadHostList(struct hostlist_file *hfile, bool *bChanged)
 {
 	if (hfile->filename)
 	{
+		if (!file_mod_due(&hfile->mod_sig)) return true;
 		file_mod_sig fsig;
 		if (!file_mod_signature(hfile->filename, &fsig))
 		{
@@ -142,16 +143,17 @@ static bool LoadHostList(struct hostlist_file *hfile, bool *bChanged)
 			DLOG_PERROR("file_open_test");
 			goto unchanged;
 		}
-		if (bChanged) *bChanged=true;
-		// don't want to keep backup copy in memory - it will require *2 RAM. Problem on low-ram devices. It's better to fail hostlist read than have OOM.
-		// if a file can be opened there're few chances it can't be read. fs corruption, disk error, deleted or made inaccessible between 2 syscals ?
-		// it's all hypotetically possible but very unlikely. but OOM is much more real problem on an embedded device if list is large enough
-		HostlistPoolDestroy(&hfile->hostlist);
-		if (!AppendHostList(&hfile->hostlist, hfile->filename))
+		hostlist_pool *updated = NULL;
+		if (!AppendHostList(&updated, hfile->filename))
 		{
-			HostlistPoolDestroy(&hfile->hostlist);
-			return false;
+			HostlistPoolDestroy(&updated);
+			if (!hfile->mod_sig.loaded) return false;
+			goto unchanged;
 		}
+		HostlistPoolDestroy(&hfile->hostlist);
+		hfile->hostlist = updated;
+		if (bChanged) *bChanged=true;
+		fsig.next_check_ms = hfile->mod_sig.next_check_ms;
 		hfile->mod_sig=fsig;
 	}
 	return true;

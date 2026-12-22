@@ -386,7 +386,7 @@ void hostlist_files_reset_modtime(struct hostlist_files_head *list)
 	struct hostlist_file *hfile;
 
 	LIST_FOREACH(hfile, list, next)
-		FILE_MOD_RESET(&hfile->mod_sig);
+		file_mod_invalidate(&hfile->mod_sig);
 }
 
 static struct hostlist_item *hostlist_collection_entry_alloc(struct hostlist_file *hfile, bool b_autolist)
@@ -660,7 +660,7 @@ void ipset_files_reset_modtime(struct ipset_files_head *list)
 	struct ipset_file *hfile;
 
 	LIST_FOREACH(hfile, list, next)
-		FILE_MOD_RESET(&hfile->mod_sig);
+		file_mod_invalidate(&hfile->mod_sig);
 }
 
 static struct ipset_item *ipset_collection_entry_alloc(struct ipset_file *hfile)
