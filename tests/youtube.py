@@ -11,7 +11,7 @@ link.setsockopt(socket.SOL_SOCKET,socket.SO_RCVBUF,262144)
 wire.setsockopt(socket.SOL_SOCKET,socket.SO_SNDBUF,262144)
 link.settimeout(4)
 with tempfile.NamedTemporaryFile() as config:
- config.write(b'--debug=1\n'+profile);config.flush()
+ config.write(profile);config.flush()
  with tempfile.TemporaryFile() as log:
   proc=subprocess.Popen([root/'build/macos/test-engine','@'+config.name],stdout=log,stderr=log,pass_fds=(child.fileno(),wire.fileno()),env={**os.environ,'TEST_TUN':str(child.fileno()),'TEST_LINK':str(wire.fileno()),'ZAPRET_IFACE':'en0'})
   try:

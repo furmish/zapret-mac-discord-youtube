@@ -102,6 +102,7 @@ bool str2list_copy(struct str2_list_head *to, const struct str2_list_head *from)
 void str2list_destroy(struct str2_list_head *head);
 
 struct func_list {
+	char instance[256];
 	char *func;
 	uint64_t payload_type;
 	struct packet_range range_in, range_out;

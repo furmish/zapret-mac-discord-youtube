@@ -97,7 +97,7 @@ def run_engine(profile, scenario, label=''):
     wire.setsockopt(socket.SOL_SOCKET,socket.SO_SNDBUF,262144)
     failure = None
     with tempfile.NamedTemporaryFile() as config, tempfile.TemporaryFile() as log:
-        config.write(b'--debug=1\n'+profile)
+        config.write(profile)
         config.flush()
         proc=subprocess.Popen([root/'build/macos/test-engine','@'+config.name],
             stdout=log,stderr=log,pass_fds=(child.fileno(),wire.fileno()),

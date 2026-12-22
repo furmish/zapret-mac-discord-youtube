@@ -4132,8 +4132,14 @@ static bool lua_desync_functions_exist()
 
 	LIST_FOREACH(dpl, &params.desync_profiles, next)
 	{
+		// Profile numbering and template imports are final at this point.
+		unsigned int n = 0;
+		dpl->dp.used_payloads = 0;
 		LIST_FOREACH(func, &dpl->dp.lua_desync, next)
 		{
+			desync_instance(func->func, dpl->dp.n, ++n, func->instance, sizeof(func->instance));
+			// The zero filter means all, even if later functions are selective.
+			dpl->dp.used_payloads |= func->payload_type == L7P_ALL ? UINT64_MAX : func->payload_type;
 			lua_getglobal(params.L, func->func);
 			if (!lua_isfunction(params.L,-1))
 			{
