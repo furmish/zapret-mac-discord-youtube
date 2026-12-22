@@ -8,10 +8,10 @@ for src in nfq2/*.c; do
     case "$src" in nfq2/macsend.c|nfq2/macos_utun.c) continue ;; esac
     set -- "$@" "$src"
 done
-clang -O2 -Wno-address-of-packed-member -include sys/random.h -Dst_mtim=st_mtimespec \
+clang -O2 -flto=thin -Wno-address-of-packed-member -include sys/random.h -Dst_mtim=st_mtimespec \
     -Ivendor/lua "$@" nfq2/crypto/*.c tests/mock-link.c \
     "build/macos/lua-$arch/liblua.a" -lz -lpcap -o build/macos/test-engine
-clang -O2 -Wno-address-of-packed-member -Infq2 tests/checksum.c -o build/macos/test-checksum
+clang -O2 -flto=thin -Wno-address-of-packed-member -Infq2 tests/checksum.c -o build/macos/test-checksum
 build/macos/test-checksum
 clang -O2 -Wall -Wextra tests/voice-audit.c -lpcap -o build/macos/test-voice-audit
 build/macos/test-voice-audit
