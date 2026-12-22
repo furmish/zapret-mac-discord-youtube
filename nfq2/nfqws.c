@@ -674,6 +674,8 @@ static int dvt_main(void)
 
         fd[0] = macos_utun_open(name, sizeof(name));
         if (fd[0] < 0) { DLOG_PERROR("open utun"); goto exiterr; }
+        int utun_flags = fcntl(fd[0], F_GETFL, 0);
+        if (utun_flags < 0 || fcntl(fd[0], F_SETFL, utun_flags | O_NONBLOCK) < 0) { DLOG_PERROR("fcntl utun"); goto exiterr; }
         macsend_set_tunnel(fd[0], name);
         if (getenv("ZAPRET_OBSERVE_TLS"))
         {
@@ -846,30 +848,42 @@ static int dvt_main(void)
                     capture_pending = status == 1;
                     continue;
                 }
-                // 4-byte address family header plus a maximum-size IPv6
-                // packet (40-byte header + 65535 payload).
-                uint32_t frame[1 + ((65575+3)/4)];
-                rd = read(fd[i], frame, sizeof(frame));
-                if (rd < 0) { if (errno == EINTR) continue; DLOG_PERROR("read utun"); goto exiterr; }
-                if (rd <= 4) continue;
-                size_t len = rd - 4, modlen = sizeof(buf);
-                const uint8_t *packet = (const uint8_t *)(frame + 1);
-                int family = ntohl(frame[0]);
-                if (family != AF_INET && family != AF_INET6) continue;
-                if (len > RECONSTRUCT_MAX_SIZE)
+                // The utun descriptor is non-blocking: drain a bounded batch
+                // per select wakeup instead of one packet. When the kernel
+                // queue limit is reached XNU disables the interface output,
+                // and the sender treats the stalled queue like packet loss.
+                for (unsigned int batch = 0; batch < 64; batch++)
                 {
-                    // A maximum-size IPv6 packet is larger than the buffers
-                    // used to reassemble and modify packets. Pass it through
-                    // untouched rather than exiting the engine on a packet
-                    // it never needs to desync.
-                    if (!macos_reinject(family, packet, len)) goto exiterr;
-                    continue;
+                    // 4-byte address family header plus a maximum-size IPv6
+                    // packet (40-byte header + 65535 payload).
+                    uint32_t frame[1 + ((65575+3)/4)];
+                    rd = read(fd[i], frame, sizeof(frame));
+                    if (rd < 0)
+                    {
+                        if (errno == EINTR) continue;
+                        if (errno == EAGAIN || errno == EWOULDBLOCK) break;
+                        DLOG_PERROR("read utun"); goto exiterr;
+                    }
+                    if (rd <= 4) break;
+                    size_t len = rd - 4, modlen = sizeof(buf);
+                    const uint8_t *packet = (const uint8_t *)(frame + 1);
+                    int family = ntohl(frame[0]);
+                    if (family != AF_INET && family != AF_INET6) continue;
+                    if (len > RECONSTRUCT_MAX_SIZE)
+                    {
+                        // A maximum-size IPv6 packet is larger than the buffers
+                        // used to reassemble and modify packets. Pass it through
+                        // untouched rather than exiting the engine on a packet
+                        // it never needs to desync.
+                        if (!macos_reinject(family, packet, len)) goto exiterr;
+                        continue;
+                    }
+                    uint32_t mark = 0;
+                    uint8_t verdict = processPacketData(&mark, name, physical, packet, len, buf, &modlen) & VERDICT_MASK;
+                    if (verdict == VERDICT_DROP) continue;
+                    if (!macos_reinject(family, verdict == VERDICT_PASS ? packet : buf, verdict == VERDICT_PASS ? len : modlen))
+                        goto exiterr;
                 }
-                uint32_t mark = 0;
-                uint8_t verdict = processPacketData(&mark, name, physical, packet, len, buf, &modlen) & VERDICT_MASK;
-                if (verdict == VERDICT_DROP) continue;
-                if (!macos_reinject(family, verdict == VERDICT_PASS ? packet : buf, verdict == VERDICT_PASS ? len : modlen))
-                    goto exiterr;
 #else
 				socklen = sizeof(sa_from);
 				while ((rd = recvfrom(fd[i], buf, sizeof(buf), 0, (struct sockaddr*)&sa_from, &socklen))<0 && errno==EINTR);
