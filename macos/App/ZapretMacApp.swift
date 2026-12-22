@@ -42,6 +42,15 @@ struct GitHubReleaseAsset: Decodable {
 struct ZapretMacMain {
     static func main() {
         let arguments = CommandLine.arguments.dropFirst()
+        if arguments == ["--voice-headers"] {
+            VoiceHeaders.filter()
+            return
+        }
+        if arguments.first == "--voice-summary" {
+            let raw = FileHandle.standardInput.readDataToEndOfFile()
+            print(VoiceReport.summary(String(decoding: raw, as: UTF8.self), marks: Array(arguments.dropFirst())), terminator: "")
+            return
+        }
         if arguments.first == "--service-control" {
             // Never fall through to the menu-bar app when launchd runs us as
             // root with a malformed user id (for example an unsubstituted
@@ -72,6 +81,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var startStopItem = NSMenuItem()
     private var testItem = NSMenuItem()
     private var monitorItem = NSMenuItem()
+    private var markItem = NSMenuItem()
+    private var voiceMarks = [String]()
     private var monitoringVoice = false
     private var cancellingMonitor = false
     private var versionItem = NSMenuItem()
@@ -251,6 +262,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         monitorItem = NSMenuItem(title: "Диагностика голоса Discord…", action: #selector(monitorVoice), keyEquivalent: "")
         monitorItem.target = self
         menu.addItem(monitorItem)
+        markItem = NSMenuItem(title: "Отметить проблему со звуком", action: #selector(markVoiceIssue), keyEquivalent: "")
+        markItem.target = self
+        menu.addItem(markItem)
         let openLists = NSMenuItem(title: "Открыть списки", action: #selector(openLists), keyEquivalent: "")
         openLists.target = self
         menu.addItem(openLists)
@@ -313,6 +327,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             ? (cancellingMonitor ? "Сохранение диагностики…" : "Остановить диагностику голоса")
             : "Диагностика голоса Discord…"
         monitorItem.isEnabled = monitoringVoice ? !cancellingMonitor : editable && !testing
+        markItem.isHidden = !monitoringVoice || cancellingMonitor
+        markItem.title = "Отметить проблему со звуком" + (voiceMarks.isEmpty ? "" : " (\(voiceMarks.count))")
 
     }
 
@@ -630,6 +646,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         showError(message)
     }
 
+    @objc private func markVoiceIssue() {
+        guard monitoringVoice && !cancellingMonitor else { return }
+        let clock = DateFormatter()
+        clock.locale = Locale(identifier: "en_US_POSIX")
+        clock.dateFormat = "HH:mm:ss.SSS"
+        voiceMarks.append(clock.string(from: Date()))
+        refreshMenu()
+    }
+
     @objc private func monitorVoice() {
         let report = dataRoot.appendingPathComponent("voice-monitor.txt")
         let cancel = dataRoot.appendingPathComponent("voice-monitor-cancel")
@@ -645,22 +670,45 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         NSApp.activate(ignoringOtherApps: true)
         let alert = NSAlert()
         alert.messageText = "Диагностика голоса Discord"
-        alert.informativeText = "Начните или продолжите звонок. В течение двух минут будут записаны сетевые адреса, порты, размеры пакетов и состояние службы. Разговоры не записываются. Повторное нажатие завершит диагностику и откроет локальный отчёт."
+        alert.informativeText = "Во время звонка нажмите «Отметить проблему со звуком», когда пропадёт голос. В отчёте будет разбор трёх секунд до и после каждой метки.\n\nДо двух минут собираются адреса, порты, размеры, время, номера RTP-пакетов и состояние службы. Звук и содержимое пакетов не сохраняются. Остановить диагностику можно в меню."
         alert.addButton(withTitle: "Начать")
         alert.addButton(withTitle: "Отмена")
         guard alert.runModal() == .alertFirstButtonReturn else { return }
         try? fileManager.removeItem(at: report)
         try? fileManager.removeItem(at: cancel)
+        voiceMarks.removeAll()
         monitoringVoice = true
         cancellingMonitor = false
         runPrivileged(.monitor) { [weak self] failure in
             guard let self else { return }
-            self.monitoringVoice = false
-            self.cancellingMonitor = false
+            self.monitoringVoice = failure == nil
+            self.cancellingMonitor = failure == nil
+            self.busy = failure == nil
             try? self.fileManager.removeItem(at: cancel)
             self.refreshMenu()
-            if failure == nil { NSWorkspace.shared.open(report) }
+            guard failure == nil else { return }
+            let marks = self.voiceMarks
+            DispatchQueue.global(qos: .userInitiated).async {
+                do {
+                    let raw = try String(contentsOf: report, encoding: .utf8)
+                    let summary = VoiceReport.summary(raw, marks: marks)
+                    let full = summary + "\nПОДРОБНОСТИ\n" + raw
+                    try full.write(to: report, atomically: true, encoding: .utf8)
+                    DispatchQueue.main.async { self.finishVoiceReport(report, error: nil) }
+                } catch {
+                    DispatchQueue.main.async { self.finishVoiceReport(report, error: error) }
+                }
+            }
         }
+    }
+
+    private func finishVoiceReport(_ report: URL, error: Error?) {
+        monitoringVoice = false
+        cancellingMonitor = false
+        busy = false
+        refreshMenu()
+        if let error { showError("Не удалось сохранить сводку. " + error.localizedDescription) }
+        if fileManager.fileExists(atPath: report.path) { NSWorkspace.shared.open(report) }
     }
 
     @objc private func testStrategies() {

@@ -12,12 +12,17 @@ CANCEL="$DATA_ROOT/voice-monitor-cancel"
 RUNTIME='/Library/Application Support/ZapretMac'
 TMP=$(/usr/bin/mktemp -d /private/tmp/zapret-voice-monitor.XXXXXX) || exit 1
 CAPTURE_PID=''
+FILTER_PID=''
 
 finish_capture() {
     if [ -n "$CAPTURE_PID" ]; then
         kill -INT "$CAPTURE_PID" 2>/dev/null || true
         wait "$CAPTURE_PID" 2>/dev/null || true
         CAPTURE_PID=''
+    fi
+    if [ -n "$FILTER_PID" ]; then
+        wait "$FILTER_PID" 2>/dev/null || echo 'Не удалось обработать заголовки UDP.' >>"$TMP/capture-errors"
+        FILTER_PID=''
     fi
 }
 cleanup() {
@@ -33,7 +38,13 @@ trap 'exit 1' HUP INT TERM
 # identify the actual peer. The process-specific view also covers other ports.
 NETWORKS=$(/usr/bin/awk 'NF && $1 !~ /^#/ {printf " or net %s", $1}' "$BASE/discord-voice-ips.txt")
 FILTER="udp and (portrange 19294-19344 or portrange 50000-50100$NETWORKS)"
-/usr/sbin/tcpdump -i pktap,all -n -q -l -s 256 -k ID -c 80000 "$FILTER" >"$TMP/packets" 2>"$TMP/capture-errors" &
+# Only the header filter sees hex, over an in-memory pipe. Never redirect
+# tcpdump -xx to a regular file, even when the filter exits early.
+APP="$BASE/../../MacOS/ZapretMac"
+/usr/bin/mkfifo -m 600 "$TMP/headers" || exit 1
+"$APP" --voice-headers <"$TMP/headers" >"$TMP/packets" &
+FILTER_PID=$!
+/usr/sbin/tcpdump -i pktap,all -n -q -l -xx -s 256 -k ID -c 80000 "$FILTER" >"$TMP/headers" 2>"$TMP/capture-errors" &
 CAPTURE_PID=$!
 START=$(/bin/date +%s)
 {
