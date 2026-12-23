@@ -126,7 +126,8 @@ private func ms(_ t: Int) -> String { String(format: "%.2f", Double(t) / 1000) }
 private func latency(_ times: [Int]) -> String {
     guard !times.isEmpty else { return "нет данных" }
     let a = times.sorted()
-    return "медиана \(ms(a[a.count / 2])) мс, p95 \(ms(a[(a.count * 95 - 1) / 100])) мс, максимум \(ms(a.last!)) мс"
+    let median = (a[(a.count - 1) / 2] + a[a.count / 2]) / 2
+    return "медиана \(ms(median)) мс, p95 \(ms(a[(a.count * 95 - 1) / 100])) мс, максимум \(ms(a.last!)) мс"
 }
 
 // Count holes only within an observed sequence range. Late arrivals fill
@@ -134,10 +135,11 @@ private func latency(_ times: [Int]) -> String {
 private struct SequenceStats {
     var highest: Int?
     var first = 0
-    var seen = Set<Int>()
+    var seen = [Int: Int]()
+    var repeatDelays = [Int]()
     var late = 0, duplicates = 0, resets = 0, gaps = 0
-    mutating func add(_ n: Int) {
-        guard let top = highest else { highest = n; first = n; seen.insert(n); return }
+    mutating func add(_ n: Int, at time: Int) {
+        guard let top = highest else { highest = n; first = n; seen[n] = time; return }
         let delta = ((n - top + 32768) & 65535) - 32768
         let current = top + delta
         if abs(delta) > 1024 {
@@ -145,9 +147,11 @@ private struct SequenceStats {
             first = n
             seen.removeAll()
             highest = n
-            seen.insert(n)
-        } else if !seen.insert(current).inserted {
+            seen[n] = time
+        } else if let original = seen[current] {
             duplicates += 1
+            if time >= original { repeatDelays.append(time - original) }
+            return
         } else if delta > 0 {
             gaps += delta - 1
             highest = current
@@ -155,6 +159,7 @@ private struct SequenceStats {
             late += 1
             if current > first { gaps -= 1 }
         }
+        if abs(delta) <= 1024 { seen[current] = time }
     }
 }
 
@@ -166,6 +171,7 @@ private struct Sample {
 
 private struct Flow {
     let port: Int
+    let local: String
     let peer: String
     var start: Int
     var end: Int
@@ -206,7 +212,7 @@ private struct Flow {
             return
         }
         if let stream = p.stream, let seq = p.sequence {
-            sequences["\(p.incoming ? "вход" : "выход") #\(stream)", default: SequenceStats()].add(seq)
+            sequences["\(p.incoming ? "вход" : "выход") #\(stream)", default: SequenceStats()].add(seq, at: t)
         }
         if p.incoming {
             incoming.append(t)
@@ -237,14 +243,33 @@ private struct Flow {
     }
 }
 
+private struct VoiceRoute {
+    let time: String
+    var counters = [String: (packets: UInt64, bytes: UInt64)]()
+}
+
 enum VoiceReport {
     static func summary(_ text: String, marks: [String] = []) -> String {
         var ports = Set<Int>(), devices = Set<String>(), pids = Set<String>()
         var service = 0, unhealthy = 0, dropped: Int?, captured: Int?
         var rows = [VoicePacket]()
+        var routes = [VoiceRoute]()
+        var mode: String?
+        var missingPF = false
         var offset = 0
         text.enumerateLines { line, _ in
-            if line.hasPrefix("udp4 ") || line.hasPrefix("udp6 ") {
+            if line.hasPrefix("Прямой голос Discord · ") {
+                mode = line.hasSuffix("disabled") ? "выключен" : "включён"
+            } else if line.hasPrefix("PF-UNKNOWN ") {
+                missingPF = true
+            } else if line.hasPrefix("PF-VOICE ") {
+                routes.append(VoiceRoute(time: String(line.dropFirst(9))))
+            } else if line.hasPrefix("PF-RULE "), !routes.isEmpty {
+                let f = line.split(separator: " ")
+                if f.count == 5, let packets = UInt64(f[3]), let bytes = UInt64(f[4]) {
+                    routes[routes.count-1].counters[String(f[1]) + " " + String(f[2])] = (packets, bytes)
+                }
+            } else if line.hasPrefix("udp4 ") || line.hasPrefix("udp6 ") {
                 if let arrow = line.range(of: "<->"), let port = line[..<arrow.lowerBound].split(separator: ":").last.flatMap({ Int($0) }) {
                     ports.insert(port)
                 }
@@ -267,7 +292,7 @@ enum VoiceReport {
         for p in rows where ports.contains(p.localPort) {
             guard (p.interface == "utun50" && !p.incoming) || devices.contains(p.interface) else { continue }
             let key = p.local + " " + p.peer
-            groups[key, default: Flow(port: p.localPort, peer: p.peer, start: p.time, end: p.time)].add(p)
+            groups[key, default: Flow(port: p.localPort, local: p.local, peer: p.peer, start: p.time, end: p.time)].add(p)
         }
         let flows = groups.values.sorted { $0.start < $1.start }
         let sent = flows.reduce(0) { $0 + $1.tunnel.count }
@@ -286,16 +311,42 @@ enum VoiceReport {
         if devices.count != 1 { warnings.append("Физический интерфейс изменился или не определён. Сопоставление ограничено.") }
         if service > 0 { result.append("Служба активна в \(service - unhealthy) из \(service) проверок · процессов движка — \(pids.count)") }
         if unhealthy > 0 || pids.count > 1 { warnings.append("Проверьте смену PID и состояние службы в подробностях.") }
+        if let mode { result.append("Прямой голос Discord в настройках · \(mode)") }
+        if missingPF { warnings.append("Часть снимков правил PF недоступна.") }
+        var events = [String]()
+        var observedDirect = false
+        for flow in flows {
+            let key = flow.local + " " + flow.peer
+            var installed = false
+            var last: (packets: UInt64, bytes: UInt64)?
+            for route in routes {
+                let counters = route.counters[key]
+                if (counters != nil) != installed {
+                    installed.toggle()
+                    let action = installed ? "Прямое правило PF обнаружено" : "Прямое правило PF снято"
+                    events.append("\(route.time)  \(action) · \(flow.port) ↔ \(flow.endpoint)")
+                }
+                if let counters { last = counters }
+            }
+            if let last {
+                if last.packets > 0 && !flow.outgoing.isEmpty { observedDirect = true }
+                let status = installed ? "есть" : "снято"
+                result.append("PF · последнее наблюдение · правило \(status) · \(flow.port) ↔ \(flow.endpoint) · последний счётчик правила \(last.packets) пак. (\(last.bytes) Б)")
+            }
+        }
         if sent > 0 {
             result.append("utun50 → \(devices.sorted().joined(separator: ", ")) · сопоставлено \(times.count) из \(sent) исходящих пакетов")
             result.append("Задержка на Mac · \(latency(times))")
             if times.count < sent { warnings.append("Без пары на физическом интерфейсе — \(sent - times.count). Возможны задержка, граница захвата или потеря.") }
-        } else { warnings.append("Нет исходящих пакетов Discord на utun50. Локальную передачу оценить нельзя.") }
+        } else if observedDirect {
+            result.append("Исходящие видны на физическом интерфейсе. При прямой передаче это ожидаемо.")
+        } else if routes.isEmpty && !flows.isEmpty && !missingPF {
+            warnings.append("В этой записи нет снимков PF. Маршрут можно оценить только по интерфейсам.")
+        } else { warnings.append("Нет исходящих на utun50. Прямой маршрут по снимкам PF подтвердить не удалось.") }
 
-        var events = [String]()
         var previous = [String: Flow]()
         for flow in flows where flow.likelyVoice && flow.outgoing.count > 1 && !flow.incoming.isEmpty {
-            let recent = previous.values.filter { flow.start >= $0.end && flow.start - $0.end <= 10_000_000 }
+            let recent = previous.values.filter { flow.start >= $0.end - 500_000 && flow.start - $0.end <= 10_000_000 }
             if let prior = recent.first(where: { $0.peer == flow.peer }) ?? recent.max(by: { $0.end < $1.end }) {
                 if prior.peer == flow.peer {
                     if prior.port != flow.port {
@@ -316,11 +367,11 @@ enum VoiceReport {
         for mark in marks {
             guard var t = clockMicros(mark[...]) else { continue }
             if let first = rows.first, t < first.time - day / 2 { t += day }
-            result.append("\(mark)  ±3 с · исходящие с utun50 / сопоставленные / входящие")
+            result.append("\(mark)  ±3 с · исходящие с utun50 / сопоставленные / входящие / исходящие на физическом интерфейсе")
             func near(_ list: [Int]) -> Int { list.filter { abs($0 - t) <= 3_000_000 }.count }
             let around = flows.filter { $0.end >= t - 3_000_000 && $0.start <= t + 3_000_000 }
             if around.isEmpty { result.append("В этом интервале пакетов Discord не видно.") }
-            for f in around { result.append("  \(f.port) · \(f.role) · \(near(f.tunnel)) / \(near(f.matched)) / \(near(f.incoming))") }
+            for f in around { result.append("  \(f.port) · \(f.role) · \(near(f.tunnel)) / \(near(f.matched)) / \(near(f.incoming)) / \(near(f.outgoing))") }
         }
 
         result += ["", "ПОТОКИ DISCORD"]
@@ -336,9 +387,12 @@ enum VoiceReport {
             for k in f.sequences.keys.sorted() {
                 let s = f.sequences[k]!
                 result.append("  RTP? \(k) · пропуски номеров \(s.gaps), вне порядка \(s.late), повторы \(s.duplicates), скачки \(s.resets)")
+                if !s.repeatDelays.isEmpty { result.append("  Интервал до повтора номера · \(latency(s.repeatDelays))") }
             }
         }
         result += ["", "КАК ЧИТАТЬ ОТЧЁТ",
+            "Правила PF проверяются примерно каждые две секунды. Время события относится к снимку. Счётчик может включать пакеты до начала записи и сбрасывается при замене правил.",
+            "Повтор номера RTP сам по себе не подтверждает потерю или повторную отправку приложением.",
             "Совпадение по адресам, портам, размеру и доступным данным RTP за 250 мс показывает путь до интерфейса Mac. Доставка собеседнику и работа микрофона неизвестны.",
             "Роли потоков и переподключения предположительны. Пары keepalive определяются по размеру 8 Б и интервалу до 2 с. Дополнительные пакеты стратегии могут увеличить счётчик выхода.",
             "RTP? означает похожий на RTP заголовок. Пропуски в записи не доказывают сетевые потери. Отсутствие строк RTP означает, что подходящие заголовки не распознаны."]

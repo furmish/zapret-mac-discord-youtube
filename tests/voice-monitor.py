@@ -69,6 +69,23 @@ assert 'Нет подходящих UDP' in app('--voice-summary', start)
 info = app('--voice-summary', start + row('09:00:00', n=74) +
            '80000 packets captured\n3 packets dropped by kernel\n')
 assert 'Нет входящих' in info and 'предел 80 000' in info and 'пропустило при захвате 3' in info
+direct = (start + 'Прямой голос Discord · enabled\nPF-VOICE 10:00:00\n'
+          'PF-RULE 192.0.2.1.52343 104.29.147.35.19315 40 4000\n'
+          'PF-VOICE 10:00:02\nPF-UNKNOWN 10:00:04\n' +
+          row('10:00:00.010000', rtp=' RTP? 1 101') + row('10:00:00.140000', rtp=' RTP? 1 101') +
+          row('10:00:00.200000', incoming=True) + end)
+info = subprocess.check_output([APP, '--voice-summary', '10:00:00.100'], input=direct, text=True)
+for expected in ['10:00:00  Прямое правило PF обнаружено', '10:00:02  Прямое правило PF снято',
+                 '40 пак. (4000 Б)', '0 / 0 / 1 / 2', '130.00 мс', 'Часть снимков', 'включён']:
+    assert expected in info, info
+assert 'Нет исходящих' not in info
+assert 'подтвердить не удалось' in app('--voice-summary', direct.replace('19315 40', '19316 40'))
+overlap = (start + row('10:00:00', n=74) + row('10:00:00.05', n=74, incoming=True) +
+           row('10:00:02', n=74, sport=52344) + row('10:00:02.084', n=8) +
+           row('10:00:02.100', n=74, incoming=True, sport=52344) + row('10:00:03', sport=52344))
+assert '52343 → 52344' in app('--voice-summary', overlap)
+assert 'Возможная смена сервера' in app('--voice-summary', overlap.replace('52344 > 104.29.147.35.19315', '52344 > 104.29.147.35.19316').replace('19315 > 192.0.2.1.52344','19316 > 192.0.2.1.52344'))
+
 # Exercise a complete report with fixture counters instead of starting a
 # privileged packet capture or touching the user's installed service/data.
 with tempfile.TemporaryDirectory(prefix='zapret-monitor-') as directory:
@@ -91,6 +108,7 @@ with tempfile.TemporaryDirectory(prefix='zapret-monitor-') as directory:
     mocks = {
         '/usr/bin/sudo': 'shift 2\nexec "$@"\n',
         '/usr/sbin/tcpdump': 'echo "09:00:00 (en0, in) IP 66.22.176.1.50000 > 192.0.2.1.12345: UDP, length 150"\necho "1 packet captured" >&2\n',
+        '/sbin/pfctl': 'echo "pass out quick inet proto udp from 192.0.2.1 port = 52343 to 104.29.147.35 port = 19315 no state"\necho "  [ Evaluations: 9 Packets: 8 Bytes: 420 States: 0 ]"\n',
         '/sbin/route': 'printf "gateway: 192.0.2.254\\ninterface: en0\\n"\n',
         '/usr/bin/pgrep': 'echo 123\n',
         '/usr/bin/nettop': 'echo "Discord.123,en0,100,200"\n',
@@ -115,6 +133,8 @@ with tempfile.TemporaryDirectory(prefix='zapret-monitor-') as directory:
     subprocess.run(['/bin/sh', str(test_script), str(base), str(data), '501'],
                    env={**os.environ, 'TEST_CANCEL': str(cancel)}, timeout=10, check=True)
     report = (data / 'voice-monitor.txt').read_text()
+    assert 'Прямой голос Discord · enabled' in report
+    assert 'PF-RULE 192.0.2.1.52343 104.29.147.35.19315 8 420' in report, report[:900]
     assert 'general-alt4' in report
     assert 'Discord.123,en0,100,200' in report
     assert 'UDP, length 150' in report

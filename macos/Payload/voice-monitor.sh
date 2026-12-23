@@ -46,12 +46,48 @@ APP="$BASE/../../MacOS/ZapretMac"
 FILTER_PID=$!
 /usr/sbin/tcpdump -i pktap,all -n -q -l -xx -s 256 -k ID -c 80000 "$FILTER" >"$TMP/headers" 2>"$TMP/capture-errors" &
 CAPTURE_PID=$!
+# Snapshot the installed child anchor, independently of the menu setting.
+# PF counters belong to a rule generation, not necessarily this recording.
+voice_snapshot() {
+    at=$(/bin/date +%T)
+    if ! rules=$(/sbin/pfctl -a com.apple/zapret-macos/voice -v -s rules 2>/dev/null); then
+        printf 'PF-UNKNOWN %s\n' "$at"
+        return
+    fi
+    printf '%s\n' "$rules" | /usr/bin/awk -v at="$at" '
+        /^pass out / {
+            count++
+            key=""
+            for (i=1; i<=NF; i++) {
+                if ($i=="from" && $(i+2)=="port") src=$(i+1) "." ($(i+3)=="=" ? $(i+4) : $(i+3))
+                if ($i=="to" && $(i+2)=="port") dst=$(i+1) "." ($(i+3)=="=" ? $(i+4) : $(i+3))
+            }
+            if (src ~ /\.[0-9]+$/ && dst ~ /\.[0-9]+$/) key=src " " dst
+            src=dst=""
+        }
+        /Packets:.*Bytes:/ && key {
+            for (i=1; i<NF; i++) {
+                if ($i=="Packets:") packets=$(i+1)
+                if ($i=="Bytes:") bytes=$(i+1)
+            }
+            entries[++n]=key " " packets " " bytes
+            key=""
+        }
+        END {
+            if (n != count) {print "PF-UNKNOWN", at; exit}
+            print "PF-VOICE", at
+            for (i=1; i<=n; i++) print "PF-RULE", entries[i]
+        }'
+}
 START=$(/bin/date +%s)
 {
     printf 'ZapretMac — диагностика Discord (максимум 120 секунд)\n'
     printf 'Дата начала: '; /bin/date '+%Y-%m-%d %H:%M:%S %z'
     printf 'Стратегия: '; /usr/bin/sudo -u "#$TEST_UID" /bin/cat "$DATA_ROOT/selected-strategy" 2>/dev/null || true
     printf 'IPSet: '; /usr/bin/sudo -u "#$TEST_UID" /bin/cat "$DATA_ROOT/ipset-mode" 2>/dev/null || true
+    mode=$(/usr/bin/sudo -u "#$TEST_UID" /bin/cat "$DATA_ROOT/voice-direct" 2>/dev/null || true)
+    [ "$mode" = disabled ] || mode=enabled
+    printf '\nПрямой голос Discord · %s\n' "$mode"
     printf '\nСнимки реальных TCP/UDP соединений Discord. bytes_in/out — счётчики ОС.\n'
     printf 'Пакеты с неизвестными портами видны здесь, если ОС публикует сокет.\n'
 } >"$TMP/sockets"
@@ -61,6 +97,7 @@ while [ "$(( $(/bin/date +%s) - START ))" -lt 120 ] && [ ! -e "$CANCEL" ]; do
         /bin/sh "$BASE/status.sh" >/dev/null 2>&1
         printf 'Состояние службы: %s; PID: ' "$?"
         /bin/cat /var/run/zapret-macos.engine.pid 2>/dev/null || printf 'нет\n'
+        voice_snapshot
         /sbin/route -n get default 2>/dev/null | /usr/bin/awk '/interface:|gateway:/{print}'
         set --
         for pid in $(/usr/bin/pgrep -u "$TEST_UID" -f '/Discord[^/]*/Contents/' 2>/dev/null); do
