@@ -126,6 +126,27 @@ refresh_voice() {
     next_rules=${snapshot#*"$separator"}
     next_rules=${next_rules#'
 '}
+    if [ "$next_rules" != "$VOICE_RULES" ] || [ "${1:-}" = restore ]; then
+        if [ -n "$VOICE_RULES" ]; then
+            totals=$(/sbin/pfctl -a "$ANCHOR/voice" -v -s rules 2>/dev/null |
+                /usr/bin/awk '/Packets:.*Bytes:/ {
+                    for (i=1; i<NF; i++) {
+                        if ($i=="Packets:") packets+=$(i+1)
+                        if ($i=="Bytes:") bytes+=$(i+1)
+                    }
+                    found=1
+                } END { if (found) printf "%.0f packets, %.0f bytes", packets, bytes }')
+            if [ -n "$totals" ]; then log_warning "Direct voice traffic: $totals"; fi
+        fi
+        if ! printf '%s\n' "$next_rules" | /sbin/pfctl -q -a "$ANCHOR/voice" -f -; then
+            log_warning 'Cannot update direct voice rules'
+            return 0
+        fi
+        VOICE_RULES=$next_rules
+        count=$(printf '%s\n' "$VOICE_RULES" | /usr/bin/awk 'NF { n++ } END { print n+0 }')
+        log_warning "Direct voice media: $count"
+    fi
+    VOICE_STATE=$next_state
     # Publish only verified tuples, atomically. No process information or
     # endpoint is persisted outside the root-only runtime files.
     peers=
@@ -145,29 +166,6 @@ EOF
             /bin/rm -f "$VOICE_FILE.peers"
         fi
         VOICE_PEERS=$peers
-    fi
-    if [ "$next_rules" = "$VOICE_RULES" ] && [ "${1:-}" != restore ]; then
-        VOICE_STATE=$next_state
-        return 0
-    fi
-    if [ -n "$VOICE_RULES" ]; then
-        totals=$(/sbin/pfctl -a "$ANCHOR/voice" -v -s rules 2>/dev/null |
-            /usr/bin/awk '/Packets:.*Bytes:/ {
-                for (i=1; i<NF; i++) {
-                    if ($i=="Packets:") packets+=$(i+1)
-                    if ($i=="Bytes:") bytes+=$(i+1)
-                }
-                found=1
-            } END { if (found) printf "%.0f packets, %.0f bytes", packets, bytes }')
-        if [ -n "$totals" ]; then log_warning "Direct voice traffic: $totals"; fi
-    fi
-    if printf '%s\n' "$next_rules" | /sbin/pfctl -q -a "$ANCHOR/voice" -f -; then
-        VOICE_STATE=$next_state
-        VOICE_RULES=$next_rules
-        count=$(printf '%s\n' "$VOICE_RULES" | /usr/bin/awk 'NF { n++ } END { print n+0 }')
-        log_warning "Direct voice media: $count"
-    else
-        log_warning 'Cannot update direct voice rules'
     fi
 }
 

@@ -199,8 +199,8 @@ def tick(hint_text, connections, previous='', seconds=0, samples=''):
         return tuple(snapshot.split('\n--\n', 1)[i].strip() for i in range(2))
 
 
-def samples(state, rx=1, tx=1):
-    return ''.join('sample ' + ' '.join(line.split()[1:4]) + f' {rx} {tx}\n'
+def samples(state, rx=1, tx=1, handshake=0):
+    return ''.join('sample ' + ' '.join(line.split()[1:4]) + f' {rx} {tx} {handshake}\n'
                    for line in state.splitlines() if line.startswith('flow '))
 
 
@@ -282,6 +282,38 @@ def test_rules():
     print('Direct voice rules: IPv4/IPv6, expiry, replacement, malformed hints and cap OK.')
 
 
+def test_recovery():
+    pair = ('192.168.0.16.54218', '104.29.136.206.19312')
+    live = rows(54218)
+    original, _ = step(hints(pair), live)
+    def advance(state, t, evidence='', hint=''):
+        return tick(hint, live, state, seconds=t, samples=evidence)
+    # Silence and intermittent answers must not trip the one-way timer.
+    state = original
+    for t in (10, 90, 150):
+        state, value = advance(state, t, samples(state, rx=0))
+        assert value == RULE4
+    for t in (155, 160, 165, 170, 175):
+        state, value = advance(state, t, samples(state, rx=int(t == 165)))
+        assert value == RULE4
+    # Renewed handshakes and observer failure also revoke a direct rule.
+    for evidence in [samples(original, handshake=1), 'voice-unavailable\n']:
+        state, value = advance(original, 1, evidence)
+        assert not value and 'cooldown' in state
+    state = original
+    for t in (1, 6, 11, 16):
+        state, value = advance(state, t, samples(state, rx=0))
+        assert bool(value) == (t < 16)
+    assert 'cooldown' in state
+    for t in (20, 35, 40):
+        state, value = advance(state, t, samples(state), hints(pair, age=-t, serial=t))
+        assert not value
+    state, value = advance(state, 48, samples(state), hints(pair, age=-48, serial=48))
+    assert not value and 'pending' in state
+    assert advance(state, 49, samples(state))[1] == RULE4
+    print('Voice recovery: silence, activity, outage, new handshake, cooldown and reconfirmation OK.')
+
+
 def test_supervisor():
     # A non-zero exit can follow a partial socket listing. It must not flush PF.
     body = (payload / 'run.sh').read_text()
@@ -318,7 +350,7 @@ VOICE_DIRECT=enabled
 # Simulate a child-only flush while a live voice flow still has a socket.
 VOICE_RULES='pass out quick inet proto udp from 192.0.2.1 port 50000 to 192.0.2.2 port 50000 no state'
 VOICE_STATE="cursor 1
-flow 192.0.2.1.50000 192.0.2.2.50000 42:0000000000000001 1 $(date +%s)"
+flow 192.0.2.1.50000 192.0.2.2.50000 42:0000000000000001 direct $(date +%s) 0 0"
 snapshot() { echo 'udp4 0 0 *.50000 *.* 0 0 1000 1000 Discord:42 00100 00000000 0000000000000001'; }
 pf_mock() {
     case "$*" in
@@ -336,6 +368,16 @@ check_voice_anchor
 test -n "$VOICE_RULES"
 test "$(cat "$written")" = "$VOICE_RULES"
 test -s "$VOICE_FILE.peers"
+# Failed replacement must not orphan the observer or consume the transition.
+prior=$VOICE_STATE
+VOICE_SAMPLES=voice-unavailable
+pf_mock() { return 1; }
+refresh_voice
+test "$VOICE_STATE" = "$prior" && test -n "$VOICE_RULES"
+pf_mock() { cat >/dev/null; }
+refresh_voice </dev/null
+test -z "$VOICE_RULES"
+case "$VOICE_STATE" in *cooldown*) ;; *) exit 1 ;; esac
 '''
     with tempfile.TemporaryDirectory() as tmp:
         # The hint must be fresh for the restore path.
@@ -347,5 +389,6 @@ if __name__ == '__main__':
     test_hints()
     test_retry_and_disabled()
     test_rules()
+    test_recovery()
     test_supervisor()
     print('Direct voice media: hints, retries, mode switch, rules and supervisor OK.')

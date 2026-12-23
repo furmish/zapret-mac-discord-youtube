@@ -33,11 +33,13 @@ $1 == "flow" {
     if (!($2 in newest)) order[++count] = $2
     previous[$2] = $3
     owner[$2] = $4
-    active[$2] = $5
+    phase[$2] = $5
     started[$2] = $6
+    firstSend[$2] = $7
+    lastSend[$2] = $8
     next
 }
-$1 == "sample" { rx[$2,$3,$4] = $5; tx[$2,$3,$4] = $6; next }
+$1 == "sample" { rx[$2,$3,$4] = $5; tx[$2,$3,$4] = $6; handshake[$2,$3,$4] = $7; next }
 $1 == "voice-unavailable" { unavailable = 1; next }
 $1 == "discord" && $2 ~ /^[1-9][0-9]*$/ { discord[$2] = 1; next }
 # macOS netstat -anlv: process:pid can contain spaces. gencnt distinguishes
@@ -80,12 +82,37 @@ END {
         # A hint proves outbound media only. Require new inbound traffic
         # on the very same socket and peer after the candidate was created.
         same = (previous[local] == peer && owner[local] == id)
+        mode = same ? phase[local] : "pending"
         since = same ? started[local] : now
-        direct = same && !unavailable && (active[local] || rx[local,peer,id])
-        if (!direct && now-since > 12) continue
+        first = same ? firstSend[local]+0 : 0
+        last = same ? lastSend[local]+0 : 0
+        received = same && rx[local,peer,id] && !unavailable
+        if (mode == "direct") {
+            # Count a sustained run of unanswered sends, never silence.
+            # 7s accommodates the usual 5s keepalive plus timer jitter.
+            if (received || now < last || now-last > 7) first = last = 0
+            if (!received && tx[local,peer,id]) {
+                if (!first) first = now
+                last = now
+            }
+            if (unavailable || handshake[local,peer,id] || (first && last-first >= 15)) {
+                mode = "cooldown"
+                since = now
+                first = last = 0
+            }
+        } else if (mode == "cooldown") {
+            # Even after recovery, require another hint and a subsequent reply.
+            if (now-since >= 30 && newest[local] > cursor) {
+                mode = "pending"
+                since = now
+            } else if (now-since > 42 || now < since) continue
+        } else if (received && now-since <= 12 && now >= since) {
+            mode = "direct"
+            since = now
+        } else if (now-since > 12 || now < since) continue
         candidates++
-        print "flow", local, peer, id, direct, since
-        if (!direct) continue
+        print "flow", local, peer, id, mode, since, first, last
+        if (mode != "direct") continue
         rules[++total] = "pass out quick " family(host(local)) " proto udp from " host(local) " port " port(local) " to " host(peer) " port " port(peer) " no state"
     }
     print "--"

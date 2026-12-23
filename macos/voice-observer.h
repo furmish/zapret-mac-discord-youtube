@@ -19,7 +19,7 @@ struct endpoint {
 struct voice_peer {
     struct endpoint local, remote;
     char key[160];
-    bool rx, tx;
+    bool rx, tx, handshake;
 };
 struct observer {
     struct voice_peer peers[maxPeers];
@@ -83,7 +83,17 @@ static void observe_udp(unsigned char *context, const struct pcap_pkthdr *h, con
         if (p->local.port == dport && p->remote.port == sport &&
             !memcmp(p->local.address, dst, width) && !memcmp(p->remote.address, src, width)) p->rx = true;
         if (p->local.port == sport && p->remote.port == dport &&
-            !memcmp(p->local.address, src, width) && !memcmp(p->remote.address, dst, width)) p->tx = true;
+            !memcmp(p->local.address, src, width) && !memcmp(p->remote.address, dst, width)) {
+            p->tx = true;
+            // A new Discord Discovery or STUN binding request on the same
+            // socket must return subsequent handshake attempts to the tunnel.
+            unsigned len = word16(ip+offset+4) - 8;
+            const unsigned char *data = ip+offset+8;
+            if (h->caplen >= 14+offset+16 && word16(data) == 1 &&
+                ((len == 74 && word16(data+2) == 70) ||
+                 (len >= 20 && word16(data+2)+20 == len &&
+                  !memcmp(data+4, "\x21\x12\xa4\x42", 4)))) p->handshake = true;
+        }
     }
 }
 
@@ -102,7 +112,7 @@ static bool open_observer(struct observer *o, const char *path, const char *ifac
     fclose(file);
     if (!ok) return false;
     pcap_t *c = o->capture = pcap_create(iface, errbuf);
-    if (!c || pcap_set_snaplen(c, 62) || pcap_set_timeout(c, 200) ||
+    if (!c || pcap_set_snaplen(c, 70) || pcap_set_timeout(c, 200) ||
         pcap_activate(c) < 0 || pcap_datalink(c) != DLT_EN10MB ||
         pcap_setnonblock(c, 1, errbuf)) return false;
     struct bpf_program program;
@@ -131,7 +141,7 @@ static void poll_voice(const char *path, const char *iface)
         }
         o.inode = st.st_ino;
     }
-    for (unsigned i=0; i<o.count; i++) o.peers[i].rx = o.peers[i].tx = false;
+    for (unsigned i=0; i<o.count; i++) o.peers[i].rx = o.peers[i].tx = o.peers[i].handshake = false;
     for (unsigned batch=0; batch<16; batch++) {
         int n = pcap_dispatch(o.capture, 256, observe_udp, (unsigned char *)&o);
         if (!n) break;
@@ -143,6 +153,6 @@ static void poll_voice(const char *path, const char *iface)
     }
     for (unsigned i=0; i<o.count; i++) {
         struct voice_peer *p = &o.peers[i];
-        if (p->rx || p->tx) printf("sample %s %d %d\n", p->key, p->rx, p->tx);
+        if (p->rx || p->tx) printf("sample %s %d %d %d\n", p->key, p->rx, p->tx, p->handshake);
     }
 }

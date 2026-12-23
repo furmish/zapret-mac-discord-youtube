@@ -35,7 +35,19 @@ static void packet(struct observer *o, unsigned index, struct bpf_program *progr
         udp[3] ^= 1;
         assert(!p->rx && !p->tx);
         observe_udp((unsigned char *)o, &h, frame);
-        assert(p->rx == !reverse && p->tx == reverse);
+        assert(p->rx == !reverse && p->tx == reverse && !p->handshake);
+        if (reverse) {
+            h.caplen = 70;
+            udp[5] = 82;
+            udp[9] = 1; udp[11] = 70;
+            observe_udp((unsigned char *)o, &h, frame);
+            assert(p->handshake);
+            p->handshake = false;
+            udp[5] = 28; udp[11] = 0;
+            memcpy(udp+12, "\x21\x12\xa4\x42", 4);
+            observe_udp((unsigned char *)o, &h, frame);
+            assert(p->handshake);
+        }
     }
 }
 
