@@ -64,12 +64,12 @@ def make_sender(tun, link):
     return send
 
 
-def run_engine(scenario, hints, voice=True):
+def run_engine(scenario, hints, voice=True, config_bytes=profile):
     tun, child = socket.socketpair(type=socket.SOCK_DGRAM)
     link, wire = socket.socketpair(type=socket.SOCK_DGRAM)
     link.settimeout(4)
     with tempfile.NamedTemporaryFile() as config, tempfile.TemporaryFile() as log:
-        config.write(profile)
+        config.write(config_bytes)
         config.flush()
         env = {**os.environ, 'TEST_TUN': str(child.fileno()), 'TEST_LINK': str(wire.fileno()),
                'ZAPRET_IFACE': 'en0'}
@@ -314,6 +314,56 @@ def test_recovery():
     print('Voice recovery: silence, activity, outage, new handshake, cooldown and reconfirmation OK.')
 
 
+def test_all_strategies():
+    # Use the exact padded engine records, including a same-port migration.
+    # All traffic stays on local socketpairs. The test only renders PF text.
+    def exchange(tun, link, h):
+        send = make_sender(tun, link)
+        previous = ''
+        for serial, (port, addr) in enumerate([(19311, '104.29.136.196'),
+                                                (56000, '104.29.136.206')], 1):
+            send(IPDISC, 60993, port, addr)
+            send(MEDIA, 60993, port, addr)
+            records_now = records(h)
+            assert len(records_now) == serial and int(records_now[-1].split()[3]) == serial
+            ring = ''.join(records_now)
+            # Even a delayed reply from the previous peer must not activate it.
+            pending, value = tick(ring, rows(60993), previous, samples=samples(previous))
+            assert not value
+            previous, value = tick(ring, rows(60993), pending, samples=samples(pending))
+            assert value == (f'pass out quick inet proto udp from 192.0.2.1 port 60993 '
+                             f'to {addr} port {port} no state'), value
+        assert not tick(ring, '', previous, samples=samples(previous))[1]
+
+    strategies = sorted((payload / 'strategies').glob('*.conf.in'))
+    assert strategies
+    for path in strategies:
+        config = subprocess.check_output([
+            'sh', payload / 'render-profile.sh', payload, payload / 'default-lists',
+            payload / 'default-lists/ipset-all.txt', path.name[:-8], 'ws-disorder', '12', '12',
+        ])
+        with tempfile.NamedTemporaryFile() as hints_file:
+            run_engine(exchange, hints_file, config_bytes=config)
+    print(f'{len(strategies)} strategies: engine hints, confirmation, migration to alternate port and closure OK.')
+
+
+def test_native_socket():
+    # Exercise the host netstat layout without sending traffic or changing PF.
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        sock.bind(('127.0.0.1', 0))
+        port = sock.getsockname()[1]
+        snapshot = subprocess.check_output(['/usr/sbin/netstat', '-anlv', '-p', 'udp'], text=True)
+        local = f'127.0.0.1.{port}'
+        rows_here = ''.join(line + '\n' for line in snapshot.splitlines()
+                            if line.startswith('udp4') and line.split()[3] == local)
+        assert rows_here
+        pair = (local, '192.0.2.2.50000')
+        assert not rules(hints(pair), rows_here)
+        owned = f'discord {os.getpid()}\n' + rows_here
+        assert rules(hints(pair), owned)
+        assert not rules(hints((f'192.0.2.1.{port}', pair[1])), owned)
+
+
 def test_supervisor():
     # A non-zero exit can follow a partial socket listing. It must not flush PF.
     body = (payload / 'run.sh').read_text()
@@ -390,5 +440,7 @@ if __name__ == '__main__':
     test_retry_and_disabled()
     test_rules()
     test_recovery()
+    test_all_strategies()
+    test_native_socket()
     test_supervisor()
     print('Direct voice media: hints, retries, mode switch, rules and supervisor OK.')
