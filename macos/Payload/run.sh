@@ -288,7 +288,7 @@ if [ "$GAME_MODE" = udp ] || [ "$GAME_MODE" = all ]; then
     fi
 fi
 VOICE_DIRECT=$(/usr/bin/tr -d '[:space:]' 2>/dev/null <"$DATA_ROOT/voice-direct" || true)
-case "$VOICE_DIRECT" in disabled) ;; *) VOICE_DIRECT=enabled ;; esac
+case "$VOICE_DIRECT" in enabled) ;; *) VOICE_DIRECT=disabled ;; esac
 /bin/sh "$BASE/render-profile.sh" "$BASE" "$RUNTIME_LISTS" "$IPSET" "$STRATEGY" "$WS_MODE" "$GAME_TCP" "$GAME_UDP" > /var/run/zapret-macos.conf
 printf '%s\n' "--pidfile=$PID_FILE" >> /var/run/zapret-macos.conf
 

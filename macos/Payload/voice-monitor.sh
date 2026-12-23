@@ -96,7 +96,8 @@ while [ "$(( $(/bin/date +%s) - START ))" -lt 120 ] && [ ! -e "$CANCEL" ]; do
         /bin/date '+%Y-%m-%d %H:%M:%S %z'
         /bin/sh "$BASE/status.sh" >/dev/null 2>&1
         printf 'Состояние службы: %s; PID: ' "$?"
-        /bin/cat /var/run/zapret-macos.engine.pid 2>/dev/null || printf 'нет\n'
+        /bin/cat /var/run/zapret-macos.engine.pid 2>/dev/null || printf 'нет'
+        printf '\n'
         voice_snapshot
         /sbin/route -n get default 2>/dev/null | /usr/bin/awk '/interface:|gateway:/{print}'
         set --

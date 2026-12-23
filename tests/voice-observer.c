@@ -46,7 +46,7 @@ static void packet(struct observer *o, unsigned index, struct bpf_program *progr
             udp[5] = 28; udp[11] = 0;
             memcpy(udp+12, "\x21\x12\xa4\x42", 4);
             observe_udp((unsigned char *)o, &h, frame);
-            assert(p->handshake);
+            assert(!p->handshake);  // STUN binding requests are also keepalives.
         }
     }
 }

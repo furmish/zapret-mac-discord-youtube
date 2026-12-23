@@ -85,14 +85,14 @@ static void observe_udp(unsigned char *context, const struct pcap_pkthdr *h, con
         if (p->local.port == sport && p->remote.port == dport &&
             !memcmp(p->local.address, src, width) && !memcmp(p->remote.address, dst, width)) {
             p->tx = true;
-            // A new Discord Discovery or STUN binding request on the same
-            // socket must return subsequent handshake attempts to the tunnel.
+            // A new Discord IP Discovery on the same socket must return
+            // subsequent handshake attempts to the tunnel. STUN binding
+            // requests are also sent as keepalives during a call, so they
+            // do not indicate a reconnect.
             unsigned len = word16(ip+offset+4) - 8;
             const unsigned char *data = ip+offset+8;
             if (h->caplen >= 14+offset+16 && word16(data) == 1 &&
-                ((len == 74 && word16(data+2) == 70) ||
-                 (len >= 20 && word16(data+2)+20 == len &&
-                  !memcmp(data+4, "\x21\x12\xa4\x42", 4)))) p->handshake = true;
+                len == 74 && word16(data+2) == 70) p->handshake = true;
         }
     }
 }
