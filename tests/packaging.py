@@ -12,7 +12,7 @@ app = root / 'build/macos/ZapretMac.app'
 info = plistlib.loads((app / 'Contents/Info.plist').read_bytes())
 version = info['CFBundleShortVersionString']
 icon = Path('Contents/Resources') / info['CFBundleIconFile']
-package = dist / f'ZapretMac-{version}.pkg'
+package = dist / f'ZapretMac-{version}-D.pkg'
 
 with tempfile.TemporaryDirectory() as work:
     tmp = Path(work)
@@ -32,16 +32,23 @@ with tempfile.TemporaryDirectory() as work:
 
     subprocess.run(['pkgutil', '--expand-full', restored, tmp / 'installer'], check=True)
     distribution = ET.parse(tmp / 'installer/Distribution')
+    assert ' · D · ' in distribution.findtext('title')
+    assert info['CFBundleVersion'] == '46'
     for key in ('background', 'background-darkAqua'):
         name = distribution.find(key).attrib['file']
         assert (tmp / 'installer/Resources' / name).is_file()
     component = tmp / 'installer/ZapretMacComponent.pkg'
     assert ET.parse(component / 'PackageInfo').getroot().get('version') == version
     assert os.access(component / 'Scripts/postinstall', os.X_OK)
-    subprocess.run(['ditto', '-x', '-k', dist / 'ZapretMac-macOS-universal.zip', tmp / 'update'], check=True)
+    subprocess.run(['ditto', '-x', '-k', dist / 'ZapretMac-macOS-D-universal.zip', tmp / 'update'], check=True)
     for parent in (component / 'Scripts', tmp / 'update'):
         bundle = parent / app.name
         subprocess.run(['codesign', '--verify', '--deep', '--strict', bundle], check=True)
         assert (bundle / icon).read_bytes() == (app / icon).read_bytes()
 
-print('App icon, installer artwork, Finder metadata and update bundle OK.')
+        payload = bundle / 'Contents/Resources/Payload'
+        for script in (root / 'macos/Payload').glob('*.sh'):
+            assert (payload / script.name).read_bytes() == script.read_bytes()
+        assert (payload / 'bin/utunws').read_bytes() == (app / 'Contents/Resources/Payload/bin/utunws').read_bytes()
+
+print('Installer, Finder metadata, experiment ID, payload and update bundle OK.')

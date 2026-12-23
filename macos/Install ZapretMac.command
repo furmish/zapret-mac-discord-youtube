@@ -46,6 +46,12 @@ template="$stage/ZapretMac.app/Contents/Library/LaunchDaemons/$service.plist"
 /usr/bin/sed "s/INSTALL_UID/$uid/" "$template" >"$stage/service.plist"
 /usr/bin/plutil -lint "$stage/service.plist"
 
+# The test packages share the installation path. Do not leave an
+# older interceptor running underneath the newly installed menu.
+if /bin/launchctl print system/io.github.furmish.zapretmac >/dev/null 2>&1; then
+    /bin/sh "$stage/ZapretMac.app/Contents/Resources/Payload/stop.sh"
+fi
+
 # Stop the control service and, when upgrading from a build with the old
 # reverse-DNS identifier, its control service and engine job as well. A job
 # left under the old label would not be managed by the new control service.

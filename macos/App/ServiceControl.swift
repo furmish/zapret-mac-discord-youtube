@@ -152,6 +152,8 @@ extension ServiceControl: ZapretServiceControl {
             let needsDeployment = command == .restart &&
                 (!FileManager.default.fileExists(atPath: runtime + "/status.sh") ||
                  !FileManager.default.fileExists(atPath: runtime + "/network.sh") ||
+                 !FileManager.default.contentsEqual(atPath: payload + "/run.sh",
+                                                    andPath: runtime + "/run.sh") ||
                  !FileManager.default.contentsEqual(atPath: payload + "/bin/network-watch",
                                                     andPath: runtime + "/bin/network-watch") ||
                  !FileManager.default.contentsEqual(atPath: payload + "/bin/utunws",

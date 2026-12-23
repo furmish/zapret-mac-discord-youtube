@@ -96,12 +96,14 @@ refresh_uploads() { scans="${scans}T"; test "$2" = 12; }
 refresh_voice() { scans="${scans}U"; test "$2" = 12; }
 refresh_tick 12 0 0
 test -z "$scans"
+refresh_tick 12 1 0
+test -z "$scans"
 refresh_tick 12 1 1
-test "$scans" = TU
+test "$scans" = U
 VOICE_PEERS=pending
 refresh_tick 12 0 0
-test "$scans" = TUU
+test "$scans" = UU
 UPLOAD_RULES=active
 refresh_tick 12 0 1
-test "$scans" = TUUTU
+test "$scans" = UUU
 '''], check=True)

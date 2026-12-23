@@ -7,7 +7,7 @@ DATA_ROOT=$2
 TEST_UID=$3
 case "$DATA_ROOT" in /Users/*/'Library/Application Support/ZapretMac') ;; *) exit 1 ;; esac
 case "$TEST_UID" in ''|*[!0-9]*|0) exit 1 ;; esac
-REPORT="$DATA_ROOT/voice-monitor.txt"
+REPORT="$DATA_ROOT/voice-monitor-D.txt"
 CANCEL="$DATA_ROOT/voice-monitor-cancel"
 RUNTIME='/Library/Application Support/ZapretMac'
 TMP=$(/usr/bin/mktemp -d /private/tmp/zapret-voice-monitor.XXXXXX) || exit 1
@@ -82,11 +82,12 @@ voice_snapshot() {
 START=$(/bin/date +%s)
 {
     printf 'ZapretMac — диагностика Discord (максимум 120 секунд)\n'
+    printf 'Эксперимент D · Динамические исключения PF для HTTPS отключены\n'
     printf 'Дата начала: '; /bin/date '+%Y-%m-%d %H:%M:%S %z'
     printf 'Стратегия: '; /usr/bin/sudo -u "#$TEST_UID" /bin/cat "$DATA_ROOT/selected-strategy" 2>/dev/null || true
     printf 'IPSet: '; /usr/bin/sudo -u "#$TEST_UID" /bin/cat "$DATA_ROOT/ipset-mode" 2>/dev/null || true
     mode=$(/usr/bin/sudo -u "#$TEST_UID" /bin/cat "$DATA_ROOT/voice-direct" 2>/dev/null || true)
-    [ "$mode" = disabled ] || mode=enabled
+    [ "$mode" = enabled ] || mode=disabled
     printf '\nПрямой голос Discord · %s\n' "$mode"
     printf '\nСнимки реальных TCP/UDP соединений Discord. bytes_in/out — счётчики ОС.\n'
     printf 'Пакеты с неизвестными портами видны здесь, если ОС публикует сокет.\n'
