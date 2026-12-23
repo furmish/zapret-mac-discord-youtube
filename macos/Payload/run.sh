@@ -58,12 +58,7 @@ clear_intercept() {
 
 refresh_uploads() {
     [ -s "$UPLOAD_FILE" ] || return 0
-    now=$(/bin/date +%s)
-    if [ -z "$UPLOAD_RULES" ]; then
-        # Avoid enumerating every TCP socket when there are no recent hints.
-        modified=$(/usr/bin/stat -f %m "$UPLOAD_FILE") || return 0
-        [ "$((now - modified))" -le 8 ] || return 0
-    fi
+    now=${2:-$(/bin/date +%s)}
     # Keep the regular PF rules in place during updates. A socket disappears
     # from the child anchor once it leaves ESTABLISHED. No persistent states.
     # A failed netstat is not evidence that every socket closed. Keep PF
@@ -106,12 +101,7 @@ check_upload_anchor() {
 refresh_voice() {
     [ "$VOICE_DIRECT" = enabled ] || return 0
     [ -s "$VOICE_FILE" ] || return 0
-    now=$(/bin/date +%s)
-    if [ -z "$VOICE_PEERS" ]; then
-        # Avoid enumerating every UDP socket when there are no recent hints.
-        modified=$(/usr/bin/stat -f %m "$VOICE_FILE") || return 0
-        [ "$((now - modified))" -le 8 ] || return 0
-    fi
+    now=${2:-$(/bin/date +%s)}
     # Accept only sockets of the Discord app or one of its bundled helpers.
     discord_pids=$(/usr/bin/pgrep -f '^/.*[/]Discord( PTB| Canary|PTB|Canary)?[.]app/Contents/' || [ "$?" = 1 ]) || return 0
     snapshot=$(set -o pipefail; {
@@ -173,6 +163,14 @@ check_voice_anchor() {
     [ -n "$VOICE_RULES" ] || return 0
     installed=$(/sbin/pfctl -a "$ANCHOR/voice" -sr 2>/dev/null) || return 0
     if [ -z "$installed" ]; then refresh_voice restore; fi
+}
+
+# Stale rings still need a tick to retire active sockets. Once the last
+# socket closes this path uses shell builtins only.
+refresh_tick() {
+    if [ "$2" = 1 ] || [ -n "$UPLOAD_RULES" ]; then refresh_uploads tick "$1"; fi
+    if [ "$3" = 1 ] || [ -n "$VOICE_PEERS" ] || [ -n "$VOICE_RULES" ]; then refresh_voice tick "$1"; fi
+    VOICE_SAMPLES=
 }
 
 release_pf_token() {
@@ -289,7 +287,7 @@ if [ "$GAME_MODE" = udp ] || [ "$GAME_MODE" = all ]; then
         log_warning 'game-ports-udp is invalid; disabling UDP Game Filter'
     fi
 fi
-VOICE_DIRECT=$(/usr/bin/tr -d '[:space:]' <"$DATA_ROOT/voice-direct" 2>/dev/null || true)
+VOICE_DIRECT=$(/usr/bin/tr -d '[:space:]' 2>/dev/null <"$DATA_ROOT/voice-direct" || true)
 case "$VOICE_DIRECT" in disabled) ;; *) VOICE_DIRECT=enabled ;; esac
 /bin/sh "$BASE/render-profile.sh" "$BASE" "$RUNTIME_LISTS" "$IPSET" "$STRATEGY" "$WS_MODE" "$GAME_TCP" "$GAME_UDP" > /var/run/zapret-macos.conf
 printf '%s\n' "--pidfile=$PID_FILE" >> /var/run/zapret-macos.conf
@@ -401,7 +399,11 @@ while IFS= read -r event <&5; do
     case "$event" in
         sample\ *|voice-unavailable) VOICE_SAMPLES="$VOICE_SAMPLES$event
 " ;;
-        uploads|voice|idle) refresh_uploads; refresh_voice; VOICE_SAMPLES= ;;
+        tick\ *)
+            read -r kind epoch tcp udp <<EOF
+$event
+EOF
+            refresh_tick "$epoch" "$tcp" "$udp" ;;
         network|check|wake)
             if ! same_network "$event"; then
                 /bin/rm -f "$READY_FILE"

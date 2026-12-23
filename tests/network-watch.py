@@ -16,7 +16,12 @@ def expect(proc, event):
         if select.select([proc.stdout], [], [], 1)[0]:
             line = proc.stdout.readline()
             assert line, proc.poll()
-            if line.strip() == event:
+            if line.startswith(b'tick '):
+                kind, timestamp, tcp, udp = line.split()
+                assert abs(int(timestamp) - time.time()) < 4
+                if (tcp, udp) == event:
+                    return
+            elif line.strip() == event:
                 return
     raise AssertionError(event)
 
@@ -34,12 +39,13 @@ with tempfile.TemporaryDirectory() as tmp:
             try:
                 expect(proc, b'check')
                 hints.write_bytes(b'1')
-                expect(proc, b'uploads')
+                expect(proc, (b'1', b'0'))
                 voice.write_bytes(b'1')
-                expect(proc, b'voice')
+                expect(proc, (b'1', b'1'))
                 os.utime(hints, (1, 1))
+                expect(proc, (b'0', b'1'))
                 os.utime(voice, (1, 1))
-                expect(proc, b'idle')
+                expect(proc, (b'0', b'0'))
                 engine.terminate()
                 # Exit must interrupt the watcher before its 12 s fallback.
                 assert proc.wait(timeout=2) == 0
@@ -80,3 +86,22 @@ with tempfile.TemporaryDirectory() as tmp:
         finally:
             proc.kill()
 print('Native upload notifications, engine exit and stop while waiting passed')
+
+# Exercise the real event dispatcher with counted socket scans.
+body = (network.parent / 'run.sh').read_text()
+dispatcher = body[body.index('refresh_tick()'):body.index('release_pf_token()')]
+subprocess.run(['/bin/sh', '-c', 'set -eu\n' + dispatcher + '''
+UPLOAD_RULES= VOICE_RULES= VOICE_PEERS= scans=
+refresh_uploads() { scans="${scans}T"; test "$2" = 12; }
+refresh_voice() { scans="${scans}U"; test "$2" = 12; }
+refresh_tick 12 0 0
+test -z "$scans"
+refresh_tick 12 1 1
+test "$scans" = TU
+VOICE_PEERS=pending
+refresh_tick 12 0 0
+test "$scans" = TUU
+UPLOAD_RULES=active
+refresh_tick 12 0 1
+test "$scans" = TUUTU
+'''], check=True)

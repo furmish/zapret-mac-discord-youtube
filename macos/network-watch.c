@@ -93,23 +93,18 @@ int main(int argc, char **argv)
         }
         if (engine) {
             if (argc == 7) poll_voice(argv[5], argv[6]);
+            // One snapshot per timer tick even if both rings changed.
             struct stat st;
-            bool present = false, fresh = false;
-            if (stat(hints, &st) == 0 && st.st_size > 0) {
-                present = true;
-                if (difftime(time(NULL), st.st_mtime) <= 8) {
-                    emit("uploads");
-                    fresh = true;
-                }
+            time_t now = time(NULL);
+            bool uploads = stat(hints, &st) == 0 && st.st_size > 0;
+            bool tcp = uploads && difftime(now, st.st_mtime) <= 8;
+            bool calls = stat(voice, &st) == 0 && st.st_size > 0;
+            bool udp = calls && difftime(now, st.st_mtime) <= 8;
+            if (uploads || calls) {
+                char event[64];
+                snprintf(event, sizeof(event), "tick %lld %d %d", (long long)now, tcp, udp);
+                emit(event);
             }
-            if (stat(voice, &st) == 0 && st.st_size > 0) {
-                present = true;
-                if (difftime(time(NULL), st.st_mtime) <= 8) {
-                    emit("voice");
-                    fresh = true;
-                }
-            }
-            if (present && !fresh) emit("idle");
         }
     });
     dispatch_resume(timer);
