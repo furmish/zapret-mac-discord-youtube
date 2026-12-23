@@ -4,6 +4,7 @@
 #include <IOKit/pwr_mgt/IOPMLib.h>
 #include <dispatch/dispatch.h>
 #include <signal.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/stat.h>
@@ -53,9 +54,9 @@ static void watchExit(pid_t pid)
 
 int main(int argc, char **argv)
 {
-    if (argc != 4) return 2;
+    if (argc != 5) return 2;
     pid_t parent = atoi(argv[1]), engine = atoi(argv[2]);
-    const char *hints = argv[3];
+    const char *hints = argv[3], *voice = argv[4];
     if (parent <= 1 || getppid() != parent || engine < 0) return 2;
     watchExit(parent);
     if (engine) watchExit(engine);
@@ -91,8 +92,22 @@ int main(int argc, char **argv)
         }
         if (engine) {
             struct stat st;
-            if (stat(hints, &st) == 0 && st.st_size > 0)
-                emit(difftime(time(NULL), st.st_mtime) <= 8 ? "uploads" : "idle");
+            bool present = false, fresh = false;
+            if (stat(hints, &st) == 0 && st.st_size > 0) {
+                present = true;
+                if (difftime(time(NULL), st.st_mtime) <= 8) {
+                    emit("uploads");
+                    fresh = true;
+                }
+            }
+            if (stat(voice, &st) == 0 && st.st_size > 0) {
+                present = true;
+                if (difftime(time(NULL), st.st_mtime) <= 8) {
+                    emit("voice");
+                    fresh = true;
+                }
+            }
+            if (present && !fresh) emit("idle");
         }
     });
     dispatch_resume(timer);

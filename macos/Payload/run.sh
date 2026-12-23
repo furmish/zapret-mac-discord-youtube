@@ -9,10 +9,12 @@ KEEPINIT_FILE=/var/db/zapret-macos.keepinit
 PID_FILE=/var/run/zapret-macos.engine.pid
 READY_FILE=/var/run/zapret-macos.ready
 UPLOAD_FILE=/var/run/zapret-macos.uploads
+VOICE_FILE=/var/run/zapret-macos.voice
 EVENT_FILE=/var/run/zapret-macos.events
 WAIT_FILE=/var/run/zapret-macos.waiting
 . "$BASE/network.sh"
 UPLOAD_RULES=
+VOICE_RULES=
 ENGINE_PID=
 WATCHDOG_PID=
 
@@ -40,7 +42,9 @@ restore_keepinit() {
 clear_intercept() {
     /sbin/pfctl -a "$ANCHOR" -F all >/dev/null 2>&1 || true
     /sbin/pfctl -a "$ANCHOR/uploads" -F rules >/dev/null 2>&1 || true
+    /sbin/pfctl -a "$ANCHOR/voice" -F rules >/dev/null 2>&1 || true
     UPLOAD_RULES=
+    VOICE_RULES=
 }
 
 refresh_uploads() {
@@ -90,6 +94,49 @@ check_upload_anchor() {
     if [ -z "$installed" ]; then refresh_uploads restore; fi
 }
 
+refresh_voice() {
+    [ "$VOICE_DIRECT" = enabled ] || return 0
+    [ -s "$VOICE_FILE" ] || return 0
+    now=$(/bin/date +%s)
+    if [ -z "$VOICE_RULES" ]; then
+        # Avoid enumerating every UDP socket when there are no recent hints.
+        modified=$(/usr/bin/stat -f %m "$VOICE_FILE") || return 0
+        [ "$((now - modified))" -le 8 ] || return 0
+    fi
+    # Voice sockets are usually unconnected: netstat only confirms that the
+    # local port still exists. The tuple comes from an engine hint or from a
+    # rule that is already installed. A failed snapshot keeps PF unchanged.
+    next_rules=$(set -o pipefail; {
+        printf '%s\n' "$VOICE_RULES"
+        /usr/sbin/netstat -anlv -p udp
+    } | /usr/bin/awk -v now="$now" -f "$BASE/voice-rules.awk" "$VOICE_FILE" -) || return 0
+    [ "$next_rules" != "$VOICE_RULES" ] || [ "${1:-}" = restore ] || return 0
+    if [ -n "$VOICE_RULES" ]; then
+        totals=$(/sbin/pfctl -a "$ANCHOR/voice" -v -s rules 2>/dev/null |
+            /usr/bin/awk '/Packets:.*Bytes:/ {
+                for (i=1; i<NF; i++) {
+                    if ($i=="Packets:") packets+=$(i+1)
+                    if ($i=="Bytes:") bytes+=$(i+1)
+                }
+                found=1
+            } END { if (found) printf "%.0f packets, %.0f bytes", packets, bytes }')
+        if [ -n "$totals" ]; then log_warning "Direct voice traffic: $totals"; fi
+    fi
+    if printf '%s\n' "$next_rules" | /sbin/pfctl -q -a "$ANCHOR/voice" -f -; then
+        VOICE_RULES=$next_rules
+        count=$(printf '%s\n' "$VOICE_RULES" | /usr/bin/awk 'NF { n++ } END { print n+0 }')
+        log_warning "Direct voice media: $count"
+    else
+        log_warning 'Cannot update direct voice rules'
+    fi
+}
+
+check_voice_anchor() {
+    [ -n "$VOICE_RULES" ] || return 0
+    installed=$(/sbin/pfctl -a "$ANCHOR/voice" -sr 2>/dev/null) || return 0
+    if [ -z "$installed" ]; then refresh_voice restore; fi
+}
+
 release_pf_token() {
     if [ -s "$TOKEN_FILE" ]; then
         TOKEN=$(/bin/cat "$TOKEN_FILE" 2>/dev/null || true)
@@ -117,14 +164,14 @@ cleanup() {
         fi
         wait "$ENGINE_PID" >/dev/null 2>&1 || true
     fi
-    /bin/rm -f "$PID_FILE" "$UPLOAD_FILE"
+    /bin/rm -f "$PID_FILE" "$UPLOAD_FILE" "$VOICE_FILE"
     release_pf_token
     restore_keepinit || true
 }
 
 trap cleanup EXIT
 trap 'exit 1' INT TERM HUP
-/bin/rm -f "$READY_FILE" "$PID_FILE" "$WAIT_FILE" "$UPLOAD_FILE"
+/bin/rm -f "$READY_FILE" "$PID_FILE" "$WAIT_FILE" "$UPLOAD_FILE" "$VOICE_FILE"
 clear_intercept
 release_pf_token
 # Reclaim only a stale process belonging to this installation. Other
@@ -204,6 +251,8 @@ if [ "$GAME_MODE" = udp ] || [ "$GAME_MODE" = all ]; then
         log_warning 'game-ports-udp is invalid; disabling UDP Game Filter'
     fi
 fi
+VOICE_DIRECT=$(/usr/bin/tr -d '[:space:]' <"$DATA_ROOT/voice-direct" 2>/dev/null || true)
+case "$VOICE_DIRECT" in disabled) ;; *) VOICE_DIRECT=enabled ;; esac
 /bin/sh "$BASE/render-profile.sh" "$BASE" "$RUNTIME_LISTS" "$IPSET" "$STRATEGY" "$WS_MODE" "$GAME_TCP" "$GAME_UDP" > /var/run/zapret-macos.conf
 printf '%s\n' "--pidfile=$PID_FILE" >> /var/run/zapret-macos.conf
 
@@ -229,7 +278,13 @@ export ZAPRET_UTUN_UNIT=51
 # records contain only addresses and ports, and disappear with this service.
 /bin/rm -f "$UPLOAD_FILE"
 (umask 077; : >"$UPLOAD_FILE")
-ZAPRET_UPLOAD_FD=3 "$BASE/bin/utunws" @/var/run/zapret-macos.conf 3>"$UPLOAD_FILE" >>"$BASE/engine.log" 2>&1 &
+if [ "$VOICE_DIRECT" = enabled ]; then
+    /bin/rm -f "$VOICE_FILE"
+    (umask 077; : >"$VOICE_FILE")
+    ZAPRET_UPLOAD_FD=3 ZAPRET_VOICE_FD=4 "$BASE/bin/utunws" @/var/run/zapret-macos.conf 3>"$UPLOAD_FILE" 4>"$VOICE_FILE" >>"$BASE/engine.log" 2>&1 &
+else
+    ZAPRET_UPLOAD_FD=3 "$BASE/bin/utunws" @/var/run/zapret-macos.conf 3>"$UPLOAD_FILE" >>"$BASE/engine.log" 2>&1 &
+fi
 ENGINE_PID=$!
 
 I=0
@@ -286,6 +341,9 @@ install_intercept() {
         printf 'table <zapret_discord_voice> const file "%s"\n' "$BASE/discord-voice-ips.txt"
         write_local_bypass
         printf 'anchor "uploads" out quick on %s proto tcp from any to any port 443 user { >= 500 }\n' "$PHYSICAL_IFACE"
+        if [ "$VOICE_DIRECT" = enabled ]; then
+            printf 'anchor "voice" out quick on %s proto udp from any to any user { >= 500 }\n' "$PHYSICAL_IFACE"
+        fi
         write_rules inet 10.77.0.2
         if [ -n "$GATEWAY6_MAC" ] && [ "$PHYSICAL_MTU" -ge 1280 ]; then write_rules inet6 fd77:7a70:7265::2; fi
     } | /sbin/pfctl -a "$ANCHOR" -f -
@@ -303,8 +361,7 @@ log_warning "Engine $ENGINE_PID ready on $PHYSICAL_IFACE gateway $GATEWAY MTU $P
 # sending traffic to an unmonitored tunnel.
 while IFS= read -r event <&5; do
     case "$event" in
-        uploads) refresh_uploads ;;
-        idle) if [ -n "$UPLOAD_RULES" ]; then refresh_uploads; fi ;;
+        uploads|voice|idle) refresh_uploads; refresh_voice ;;
         network|check|wake)
             if ! same_network "$event"; then
                 /bin/rm -f "$READY_FILE"
@@ -320,6 +377,7 @@ while IFS= read -r event <&5; do
                 exit 1
             else
                 check_upload_anchor
+                check_voice_anchor
             fi
             ;;
     esac

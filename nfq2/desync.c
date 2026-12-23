@@ -1579,6 +1579,73 @@ static void report_tls_upload(const struct play_state *ps)
 		DLOG_ERR("could not report TLS upload to supervisor\n");
 	}
 }
+
+// Encrypted Discord voice media keeps the RTP header visible. This mirrors
+// media_packet() in game-filter.lua, where the same heuristic keeps GameFilter
+// from injecting fakes into media streams.
+static bool discord_media_packet(const uint8_t *data, size_t len)
+{
+	if (len < 12) return false;
+	uint8_t first = data[0], second = data[1];
+	if ((first >> 6) != 2) return false;
+	if (second >= 200 && second <= 204)
+		return ((((size_t)data[2] << 8) | data[3]) + 1) * 4 <= len;
+	uint8_t pt = second & 0x7f;
+	if (pt < 96 || pt > 127) return false;
+	size_t header = 12 + (size_t)(first & 0x0f) * 4;
+	if (header + 1 > len) return false;
+	if (first & 0x10)
+	{
+		if (header + 4 > len) return false;
+		header += 4 + (size_t)(((unsigned)data[header + 2] << 8) | data[header + 3]) * 4;
+	}
+	return header < len;
+}
+
+// Only the supervisor can change PF. After the voice handshake (IP Discovery
+// or STUN) was desynced here, report the first outgoing media packet of that
+// flow so the supervisor can pass it directly through the normal stack.
+// Without the environment variable the experimental mode is off.
+static void report_voice_direct(const struct play_state *ps)
+{
+	t_ctrack *track = ps->ctrack;
+	if (!track || ps->bReverseFixed || !ps->dp)
+		return;
+	if (ps->l7proto != L7_DISCORD && ps->l7proto != L7_STUN)
+		return;
+	if (strncmp(PROFILE_NAME(ps->dp), "Discord Voice", 13) != 0)
+		return;
+	if (ps->l7payload != L7P_UNKNOWN || (ps->verdict & VERDICT_MASK) != VERDICT_PASS ||
+	    !discord_media_packet(ps->dis->data_payload, ps->dis->len_payload))
+		return;
+	// A direct flow no longer reaches utun. If its media returns here after
+	// PF suspension or a missed socket snapshot, the supervisor revalidates it.
+	uint64_t now = track->pos.t_last.tv_sec * 1000ULL + track->pos.t_last.tv_nsec / 1000000;
+	if (now < track->voice_direct_ms) return;
+	track->voice_direct_ms = now + 2000;
+
+	const char *descriptor = getenv("ZAPRET_VOICE_FD");
+	if (!descriptor || !*descriptor) return;
+	char *end;
+	long fd = strtol(descriptor, &end, 10);
+	if (*end || fd < 3 || fd > INT_MAX) return;
+
+	static unsigned int slot;
+	char src[INET6_ADDRSTRLEN], dst[INET6_ADDRSTRLEN], record[128];
+	ntop46((const struct sockaddr *)&ps->src, src, sizeof(src));
+	ntop46((const struct sockaddr *)&ps->dst, dst, sizeof(dst));
+	int n = snprintf(record, sizeof(record), "%lld %s.%u %s.%u",
+	                 (long long)time(NULL), src, ntohs(ps->dis->udp->uh_sport), dst, ntohs(ps->dis->udp->uh_dport));
+	if (n < 0 || (size_t)n >= sizeof(record)) return;
+	memset(record + n, ' ', sizeof(record) - n);
+	record[sizeof(record) - 1] = '\n';
+	// Fixed-size ring. A failed write must not disable later attempts.
+	if (pwrite((int)fd, record, sizeof(record), (slot++ % 64) * sizeof(record)) != sizeof(record))
+	{
+		track->voice_direct_ms = now + 1000;
+		DLOG_ERR("could not report direct voice flow to supervisor\n");
+	}
+}
 #endif
 
 static uint8_t dpi_desync_tcp_packet_play(
@@ -2111,6 +2178,9 @@ rediscover_cancel:
 		goto pass;
 
 	ps.verdict = desync(ps.dp, fwmark, ifin, ifout, ps.bReverseFixed, ps.ctrack_replay, tpos, ps.l7payload, ps.l7proto, dis, ps.sdip4, ps.sdip6, ps.sdport, mod_pkt, len_mod_pkt, replay_piece, replay_piece_count, reasm_offset, NULL, 0, data_decrypt, len_decrypt);
+#ifdef __APPLE__
+	report_voice_direct(&ps);
+#endif
 pass:
 	return (!ps.bReverseFixed && (ps.verdict & VERDICT_MASK) == VERDICT_DROP) ? ct_new_postnat_fix(ps.ctrack, dis, mod_pkt, len_mod_pkt) : ps.verdict;
 }

@@ -22,6 +22,7 @@ python3 tests/voice-monitor.py
 python3 tests/reinject.py
 python3 tests/list-reload.py
 python3 tests/uploads.py
+python3 tests/voice-direct.py
 python3 tests/profiles.py
 python3 tests/discord.py
 python3 tests/youtube.py

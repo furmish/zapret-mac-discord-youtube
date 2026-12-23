@@ -1,0 +1,310 @@
+import os
+import socket
+import struct
+import subprocess
+import tempfile
+import time
+from pathlib import Path
+
+root = Path(__file__).resolve().parents[1]
+payload = root / 'macos/Payload'
+engine_path = root / 'build/macos/test-engine'
+
+VOICE_PORT = 50000
+GAME_PORT = 27015
+IPDISC = b'\x00\x01\x00\x46' + b'\x00' * 70
+STUN = struct.pack('!HHI', 1, 0, 0x2112a442) + bytes(range(12))
+# Same RTP-like prefixes as tests/discord.py: payload type 120 (Opus).
+MEDIA = bytes([0x80, 0x78]) + bytes((i * 37 + 11) & 0xff for i in range(158))
+MEDIA_AFTER = bytes([0x80, 0x78]) + bytes((i * 53 + 29) & 0xff for i in range(158))
+GAME_MEDIA = bytes((i * 17 + 3) & 0xff for i in range(60))
+
+profile = subprocess.check_output([
+    'sh', payload / 'render-profile.sh', payload, payload / 'default-lists',
+    payload / 'ipset-none.txt', 'general-alt4', 'ws-disorder', '12', '12',
+])
+
+
+def ipv4_udp(data, sport, dport, dst='192.0.2.2', ident=1):
+    l4 = struct.pack('!HHHH', sport, dport, 8 + len(data), 0) + data
+    ip = struct.pack('!BBHHHBBH4s4s', 69, 0, 20 + len(l4), ident, 0, 64, 17, 0,
+                     socket.inet_aton('192.0.2.1'), socket.inet_aton(dst))
+    return struct.pack('!I', socket.AF_INET) + ip + l4
+
+
+def recv_udp(link, timeout=0.5, quiet=0.04):
+    frames = []
+    deadline = time.monotonic() + timeout
+    while not frames and time.monotonic() < deadline:
+        link.settimeout(max(0.01, deadline - time.monotonic()))
+        try:
+            frames.append(link.recv(65535)[28:])
+        except socket.timeout:
+            break
+    if frames:
+        while True:
+            link.settimeout(quiet)
+            try:
+                frames.append(link.recv(65535)[28:])
+            except socket.timeout:
+                break
+    return frames
+
+
+def make_sender(tun, link):
+    ident = [0]
+
+    def send(data, sport, dport=VOICE_PORT, dst='192.0.2.2'):
+        ident[0] += 1
+        tun.send(ipv4_udp(data, sport, dport, dst=dst, ident=ident[0]))
+        frames = recv_udp(link)
+        assert frames and frames[-1] == data, (len(frames), len(frames[-1]) if frames else None)
+        return frames
+
+    return send
+
+
+def run_engine(scenario, hints, voice=True):
+    tun, child = socket.socketpair(type=socket.SOCK_DGRAM)
+    link, wire = socket.socketpair(type=socket.SOCK_DGRAM)
+    link.settimeout(4)
+    with tempfile.NamedTemporaryFile() as config, tempfile.TemporaryFile() as log:
+        config.write(profile)
+        config.flush()
+        env = {**os.environ, 'TEST_TUN': str(child.fileno()), 'TEST_LINK': str(wire.fileno()),
+               'ZAPRET_IFACE': 'en0'}
+        if voice:
+            env['ZAPRET_VOICE_FD'] = str(hints.fileno())
+        proc = subprocess.Popen([engine_path, '@' + config.name], stdout=log, stderr=log,
+                                pass_fds=(child.fileno(), wire.fileno(), hints.fileno()), env=env)
+        try:
+            scenario(tun, link, hints)
+        except Exception:
+            log.seek(0)
+            print(log.read().decode(errors='replace')[-2000:])
+            raise
+        finally:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+            for sock in (tun, child, link, wire):
+                sock.close()
+
+
+def records(hints):
+    size = os.fstat(hints.fileno()).st_size
+    data = os.pread(hints.fileno(), size, 0)
+    return [data[i:i + 128].decode() for i in range(0, len(data), 128)]
+
+
+def test_hints():
+    with tempfile.NamedTemporaryFile() as hints:
+        def scenario(tun, link, h):
+            size = lambda: os.fstat(h.fileno()).st_size
+            send = make_sender(tun, link)
+
+            # IP Discovery establishes the voice flow, media itself reports it.
+            send(IPDISC, 50020)
+            assert size() == 0
+            send(MEDIA, 50020)
+            assert size() == 128
+            first = records(h)[0]
+            assert len(first) == 128 and first.endswith('\n'), repr(first)
+            fields = first.split()
+            assert fields[1] == '192.0.2.1.50020' and fields[2] == '192.0.2.2.50000', fields
+            assert abs(int(fields[0]) - time.time()) <= 5, fields
+
+            # STUN is a handshake too, and a second flow appends a record.
+            send(STUN, 50021)
+            assert size() == 128
+            send(MEDIA_AFTER, 50021)
+            assert size() == 256
+            assert records(h)[1].split()[1] == '192.0.2.1.50021'
+
+            # Media that arrives before any handshake is not reported; STUN on
+            # the same flow discovers the profile, then media is reported.
+            send(MEDIA, 50022)
+            assert size() == 256
+            send(STUN, 50022)
+            assert size() == 256
+            send(MEDIA_AFTER, 50022)
+            assert size() == 384
+            assert records(h)[2].split()[1] == '192.0.2.1.50022'
+
+            # A 12-byte RTP header without payload is not media, and other
+            # profiles (Game Filter port, unknown protocol) are not reported.
+            send(MEDIA[:12], 50023)
+            assert size() == 384
+            send(STUN, 50023)
+            send(MEDIA[:12], 50023)
+            assert size() == 384
+            send(MEDIA, 50023)
+            assert size() == 512
+            send(MEDIA, 50024, GAME_PORT)
+            assert size() == 512
+            send(MEDIA, 50025, GAME_PORT)
+            assert size() == 512
+        run_engine(scenario, hints)
+
+
+def test_retry_and_disabled():
+    with tempfile.NamedTemporaryFile() as hints:
+        def retry(tun, link, h):
+            size = lambda: os.fstat(h.fileno()).st_size
+            send = make_sender(tun, link)
+            send(IPDISC, 50030)
+            send(MEDIA, 50030)
+            assert size() == 128
+            # Expire the first hint, then show that the per-flow gate holds.
+            os.pwrite(h.fileno(), b'0'.ljust(127) + b'\n', 0)
+            send(MEDIA_AFTER, 50030)
+            assert size() == 128
+            time.sleep(2.1)
+            send(MEDIA, 50030)
+            assert size() == 256
+            assert os.pread(h.fileno(), 128, 128).decode().split()[1] == '192.0.2.1.50030'
+        run_engine(retry, hints)
+    with tempfile.NamedTemporaryFile() as hints:
+        def disabled(tun, link, h):
+            send = make_sender(tun, link)
+            send(IPDISC, 50040)
+            send(MEDIA, 50040)
+            assert os.fstat(h.fileno()).st_size == 0
+        run_engine(disabled, hints, voice=False)
+
+
+def hints(*items, age=0):
+    epoch = int(time.time()) - age
+    return ''.join(f'{epoch} {src} {dst}\n' for src, dst in items)
+
+
+def rows(*ports):
+    return ''.join(f'udp4 0 0 *.{port} *:* 0 0\n' for port in ports)
+
+
+def rules(hint_text, connections, previous='', seconds=0):
+    with tempfile.NamedTemporaryFile('w') as hints_file:
+        hints_file.write(hint_text)
+        hints_file.flush()
+        return subprocess.check_output([
+            '/usr/bin/awk', '-v', f'now={int(time.time()) + seconds}',
+            '-f', payload / 'voice-rules.awk', hints_file.name, '-',
+        ], input=previous + '\n' + connections, text=True).strip()
+
+
+RULE4 = 'pass out quick inet proto udp from 192.168.0.16 port 54218 to 104.29.136.206 port 19312 no state'
+RULE6 = ('pass out quick inet6 proto udp from 2001:db8::1 port 55555 '
+         'to 2001:db8::2 port 50000 no state')
+
+
+def test_rules():
+    v4 = hints(('192.168.0.16.54218', '104.29.136.206.19312'))
+    assert rules(v4, rows(54218)) == RULE4
+    # The tuple must be fresh and the local port must still be in use.
+    assert rules(v4, rows(54218), seconds=20) == ''
+    assert rules(v4, rows(54218, 54219), seconds=20) == ''
+    assert rules(v4, rows(54219)) == ''
+    assert rules(v4, '') == ''
+    assert rules(v4, 'udp4 0 0 192.168.0.16.54218 *:* 0 0\n') == RULE4
+    assert rules(v4, rows(54218).replace('udp4', 'tcp4')) == ''
+    assert rules(v4[0:0], rows(54218)) == ''
+    assert rules(v4, rows(54218), seconds=-30) == ''
+    # Expired hint: an installed rule lives while its local socket exists.
+    assert rules(v4, rows(54218), RULE4, seconds=20) == RULE4
+    assert rules(v4, rows(54219), RULE4, seconds=20) == ''
+    assert rules(v4, '', RULE4, seconds=20) == ''
+    # A fresh hint for the same local port replaces the old destination.
+    moved = hints(('192.168.0.16.54218', '104.29.136.206.19313'))
+    assert rules(moved, rows(54218), RULE4) == RULE4.replace('19312', '19313')
+    # A second live flow keeps its rule while a fresh hint appears.
+    other = hints(('192.168.0.16.54300', '104.29.136.206.19312'))
+    newrule = RULE4.replace('54218', '54300')
+    assert rules(other, rows(54218, 54300), RULE4) == newrule + '\n' + RULE4
+    # Unrelated or malformed previous rules never survive.
+    junk = 'pass out quick inet proto tcp from 192.0.2.1 port 50000 to 192.0.2.2 port 443 flags A/SA no state'
+    assert rules(other, rows(54218, 54300), junk) == newrule
+    assert rules(v4, rows(54218), 'pass out quick inet proto udp from 192.168.0.16 port 54218 to 104.29.136.206 port 19312 flags S/SA no state', seconds=20) == ''
+    # Malformed hints are ignored.
+    assert rules('garbage 192.168.0.16.54218 104.29.136.206.19312\n', rows(54218)) == ''
+    assert rules(hints(('192.168.0.16.54218', '104.29.136.206.99999')), rows(54218)) == ''
+    assert rules(hints(('192.168.0.16.54218', '104.29.136.206.0')), rows(54218)) == ''
+    assert rules(hints(('not-an-ip.54218', '104.29.136.206.19312')), rows(54218)) == ''
+    assert rules(hints(('192.168.0.16.54218', '2001:db8::2.50000')), rows(54218)) == ''
+    assert rules(hints(('2001:db8::1.55555', '2001:db8::2.50000')), rows(55555)) == RULE6
+    assert rules(hints(('2001:db8::1.55555', '2001:db8::2.50000')), 'udp6 0 0 *.55555 *:* 0 0\n') == RULE6
+    assert rules(hints(('2001:db8::1.55555', '2001:db8::2.50000')), 'udp46 0 0 *.55555 *:* 0 0\n') == RULE6
+    # The cap and deterministic order for a large number of live flows.
+    many = hints(*[(f'192.168.0.16.{50000 + i}', f'104.29.136.206.{19300 + i}') for i in range(70)])
+    result = rules(many, rows(*range(50000, 50070)))
+    assert len(result.splitlines()) == 64, len(result.splitlines())
+    for line in result.splitlines():
+        subprocess.run(['/sbin/pfctl', '-n', '-q', '-a', 'com.apple/zapret-macos/voice', '-f', '-'],
+                       input=line + '\n', text=True, check=True)
+    for line in (RULE4, RULE6):
+        subprocess.run(['/sbin/pfctl', '-n', '-q', '-a', 'com.apple/zapret-macos/voice', '-f', '-'],
+                       input=line + '\n', text=True, check=True)
+    print('Direct voice rules: IPv4/IPv6, expiry, replacement, malformed hints and cap OK.')
+
+
+def test_supervisor():
+    # A non-zero exit can follow a partial socket listing. It must not flush PF.
+    body = (payload / 'run.sh').read_text()
+    refresh = body[body.index('refresh_voice()'):body.index('release_pf_token()')]
+    refresh = refresh.replace('/usr/sbin/netstat', 'snapshot').replace('/sbin/pfctl', 'pf_mock')
+    script = '''
+set -eu
+VOICE_FILE="$1/hints"
+BASE="$2"
+ANCHOR=testing
+VOICE_DIRECT=enabled
+VOICE_RULES=old
+snapshot() { return "$rc"; }
+pf_mock() { cat >/dev/null; }
+log_warning() { :; }
+''' + refresh + '''
+rc=1
+refresh_voice
+test "$VOICE_RULES" = old
+rc=0
+refresh_voice
+test -z "$VOICE_RULES"
+# Disabled mode never touches PF even with a fresh hint.
+VOICE_DIRECT=disabled
+VOICE_RULES=old
+rc=1
+refresh_voice
+test "$VOICE_RULES" = old
+VOICE_DIRECT=enabled
+# Simulate a child-only flush while a live voice flow still has a socket.
+VOICE_RULES='pass out quick inet proto udp from 192.0.2.1 port 50000 to 192.0.2.2 port 50000 no state'
+snapshot() { echo 'udp4 0 0 *.50000 *:* 0 0'; }
+pf_mock() {
+    case "$*" in
+        *-sr) echo "$installed_rules" ;;
+        *-v*) : ;;
+        *) cat > "$written" ;;
+    esac
+}
+written="$1/rules"
+installed_rules=pass
+check_voice_anchor
+test ! -e "$written"
+installed_rules=
+check_voice_anchor
+test "$(cat "$written")" = "$VOICE_RULES"
+'''
+    with tempfile.TemporaryDirectory() as tmp:
+        # The hint must be fresh for the restore path.
+        Path(tmp, 'hints').write_text(f'{int(time.time())} 192.0.2.1.50000 192.0.2.2.50000\n')
+        subprocess.run(['/bin/sh', '-c', script, 'test', tmp, payload], check=True, timeout=10)
+
+
+if __name__ == '__main__':
+    test_hints()
+    test_retry_and_disabled()
+    test_rules()
+    test_supervisor()
+    print('Direct voice media: hints, retries, mode switch, rules and supervisor OK.')

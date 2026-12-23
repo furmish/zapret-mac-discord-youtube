@@ -34,7 +34,8 @@ fi
 /bin/rm -f "$LEGACY_PLIST"
 /sbin/pfctl -a "$ANCHOR" -F all >/dev/null 2>&1 || true
 /sbin/pfctl -a "$ANCHOR/uploads" -F rules >/dev/null 2>&1 || true
-/bin/rm -f /var/run/zapret-macos.events /var/run/zapret-macos.waiting /var/run/zapret-macos.ready /var/run/zapret-macos.engine.pid /var/run/zapret-macos.uploads
+/sbin/pfctl -a "$ANCHOR/voice" -F rules >/dev/null 2>&1 || true
+/bin/rm -f /var/run/zapret-macos.events /var/run/zapret-macos.waiting /var/run/zapret-macos.ready /var/run/zapret-macos.engine.pid /var/run/zapret-macos.uploads /var/run/zapret-macos.voice
 /bin/mkdir -p "$DEST"
 # Keep runtime state that only exists in DEST: the copied lists and the logs
 # (launchd appends to zapret.log; run.sh rotates engine.log). A plain

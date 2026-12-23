@@ -84,7 +84,7 @@ wait_for_network() {
 start_watch() {
     /bin/rm -f "$EVENT_FILE"
     /usr/bin/mkfifo -m 600 "$EVENT_FILE"
-    "$BASE/bin/network-watch" "$$" "$1" "$UPLOAD_FILE" >"$EVENT_FILE" &
+    "$BASE/bin/network-watch" "$$" "$1" "$UPLOAD_FILE" "$VOICE_FILE" >"$EVENT_FILE" &
     WATCHDOG_PID=$!
     exec 5<"$EVENT_FILE"
     /bin/rm -f "$EVENT_FILE"

@@ -247,7 +247,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         for (title, key, values) in [
             ("YouTube WS", "youtube-ws", ["ws-disorder", "ws-disorder2", "ws-fake", "disabled"]),
-            ("Game Filter", "game-filter", ["disabled", "tcp", "udp", "all"])
+            ("Game Filter", "game-filter", ["disabled", "tcp", "udp", "all"]),
+            ("Прямой голос Discord", "voice-direct", ["enabled", "disabled"])
         ] {
             let root = NSMenuItem(title: title, action: nil, keyEquivalent: "")
             let choices = NSMenu()

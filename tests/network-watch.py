@@ -25,15 +25,20 @@ with tempfile.TemporaryDirectory() as tmp:
     (base / 'bin').mkdir()
     (base / 'bin/network-watch').symlink_to(watch)
     hints = base / 'hints'
+    voice = base / 'voice'
     hints.touch()
+    voice.touch()
     with subprocess.Popen(['/bin/sleep', '10']) as engine:
-        with subprocess.Popen([watch, str(os.getpid()), str(engine.pid), hints],
+        with subprocess.Popen([watch, str(os.getpid()), str(engine.pid), hints, voice],
                               stdout=subprocess.PIPE, bufsize=0) as proc:
             try:
                 expect(proc, b'check')
                 hints.write_bytes(b'1')
                 expect(proc, b'uploads')
+                voice.write_bytes(b'1')
+                expect(proc, b'voice')
                 os.utime(hints, (1, 1))
+                os.utime(voice, (1, 1))
                 expect(proc, b'idle')
                 engine.terminate()
                 # Exit must interrupt the watcher before its 12 s fallback.
@@ -49,6 +54,7 @@ with tempfile.TemporaryDirectory() as tmp:
     BASE=$2
     EVENT_FILE="$2/events"
     UPLOAD_FILE="$2/hints"
+    VOICE_FILE="$2/voice"
     WATCHDOG_PID=
     trap 'stop_watch' EXIT
     trap 'exit 42' TERM
