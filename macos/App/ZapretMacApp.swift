@@ -78,7 +78,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let networkStatusItem = NSMenuItem(title: "Состояние — проверка…", action: nil, keyEquivalent: "")
     private var statusConnection: NSXPCConnection?
     private var menuOpen = false
-    private var lastNetworkStatus: NetworkStatus?
+    private var appearanceObservation: NSKeyValueObservation?
+    private var lastNetworkStatus: NetworkStatus? {
+        didSet { updateStatusIcon() }
+    }
     private var nextStatusCheck = Date.distantPast
     private var startStopItem = NSMenuItem()
     private var testItem = NSMenuItem()
@@ -223,7 +226,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func buildMenu() {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        statusItem.button?.image = statusIcon(running: false)
+        // A menu bar can use a different appearance from the application.
+        appearanceObservation = statusItem.button?.observe(\.effectiveAppearance, options: [.initial]) { [weak self] _, _ in
+            self?.updateStatusIcon()
+        }
         statusItem.menu = menu
         menu.delegate = self
 
@@ -418,7 +424,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 }
                 self.networkStatusItem.title = "Состояние — " + description
                 self.statusItem.button?.toolTip = self.networkStatusItem.title
-                self.statusItem.button?.image = self.statusIcon(running: result == .active)
             }
         }
 
@@ -432,30 +437,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         DispatchQueue.main.asyncAfter(deadline: .now() + 2) { finish(nil) }
     }
 
-    private func statusIcon(running: Bool) -> NSImage {
-        let image = NSImage(size: NSSize(width: 18, height: 18))
-        image.lockFocus()
-        NSColor.black.setStroke()
-        let z = NSBezierPath()
-        z.lineWidth = 2
-        z.lineCapStyle = .round
-        z.lineJoinStyle = .round
-        z.move(to: NSPoint(x: 4, y: 14))
-        z.line(to: NSPoint(x: 14, y: 14))
-        z.line(to: NSPoint(x: 4, y: 4))
-        z.line(to: NSPoint(x: 14, y: 4))
-        z.stroke()
-        if !running {
-            let slash = NSBezierPath()
-            slash.lineWidth = 2.4
-            slash.lineCapStyle = .round
-            slash.move(to: NSPoint(x: 3, y: 15))
-            slash.line(to: NSPoint(x: 15, y: 3))
-            slash.stroke()
-        }
-        image.unlockFocus()
-        image.isTemplate = true
-        return image
+    private func updateStatusIcon() {
+        guard let button = statusItem?.button else { return }
+        let icon = StatusIcon.image(for: lastNetworkStatus, appearance: button.effectiveAppearance)
+        if button.image !== icon { button.image = icon }
     }
 
     private var waitingForNetwork: Bool {
