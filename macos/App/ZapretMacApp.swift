@@ -77,6 +77,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var statusItem: NSStatusItem!
     private let networkStatusItem = NSMenuItem(title: "Состояние — проверка…", action: nil, keyEquivalent: "")
     private var statusConnection: NSXPCConnection?
+    private var menuOpen = false
+    private var lastNetworkStatus: NetworkStatus?
     private var nextStatusCheck = Date.distantPast
     private var startStopItem = NSMenuItem()
     private var testItem = NSMenuItem()
@@ -136,13 +138,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         configureLoginAgentIfNeeded()
         refreshMenu()
         showPendingUpdateError()
-        let refreshTimer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
-            self?.refreshMenu()
-        }
-        // AppKit tracks an open status menu in a separate run loop mode.
-        RunLoop.main.add(refreshTimer, forMode: .default)
-        RunLoop.main.add(refreshTimer, forMode: .eventTracking)
-        timer = refreshTimer
+        scheduleRefresh()
         checkForUpdate()
         updateTimer = Timer.scheduledTimer(withTimeInterval: 3600, repeats: true) { [weak self] _ in
             self?.checkForUpdate()
@@ -162,6 +158,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         } catch {
             NSLog("ZapretMac login agent installation failed: %@", error.localizedDescription)
         }
+    }
+
+    private func scheduleRefresh() {
+        timer?.invalidate()
+        let interval: TimeInterval = menuOpen ? 1 : 15
+        let refreshTimer = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
+            guard let self else { return }
+            if self.menuOpen { self.refreshMenu() }
+            else { self.checkNetworkStatus() }
+        }
+        // Keep progress visible while AppKit is tracking a menu.
+        RunLoop.main.add(refreshTimer, forMode: .default)
+        RunLoop.main.add(refreshTimer, forMode: .eventTracking)
+        timer = refreshTimer
+    }
+
+    func menuWillOpen(_ menu: NSMenu) {
+        menuOpen = true
+        nextStatusCheck = .distantPast
+        scheduleRefresh()
+        refreshMenu()
+    }
+
+    func menuDidClose(_ menu: NSMenu) {
+        menuOpen = false
+        scheduleRefresh()
     }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
@@ -382,6 +404,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 guard let self, let connection, self.statusConnection === connection else { return }
                 self.statusConnection = nil
                 connection.invalidate()
+                self.lastNetworkStatus = result
+                self.startStopItem.title = self.isRunning() ? "Остановить" : "Запустить"
                 let description: String
                 switch result {
                 case .active: description = "перехват активен"
@@ -439,18 +463,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func isRunning() -> Bool {
-        if waitingForNetwork { return true }
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/pgrep")
-        process.arguments = ["-x", "utunws"]
-        process.standardOutput = FileHandle.nullDevice
-        process.standardError = FileHandle.nullDevice
-        do {
-            try process.run()
-            process.waitUntilExit()
-            return process.terminationStatus == 0
-        } catch {
-            return false
+        // A waiting or restarting job can be stopped even without an engine PID.
+        // Markers are only a fallback until the privileged status check replies.
+        switch lastNetworkStatus {
+        case .active, .incomplete, .waiting, .vpn: return true
+        case .stopped: return false
+        case .unknown, nil:
+            return waitingForNetwork || fileManager.fileExists(atPath: "/var/run/zapret-macos.engine.pid")
         }
     }
 
@@ -793,6 +812,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let finish: (String?) -> Void = { [weak self] failure in
             guard let self, self.busy else { return }
             self.busy = false
+            self.statusConnection?.invalidate()
+            self.statusConnection = nil
+            self.lastNetworkStatus = nil
+            self.nextStatusCheck = .distantPast
             self.refreshMenu()
             if let failure { self.showError(failure) }
             completion?(failure)
