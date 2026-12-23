@@ -32,17 +32,48 @@ $1 == "cursor" { cursor = $2+0; next }
 $1 == "flow" {
     if (!($2 in newest)) order[++count] = $2
     previous[$2] = $3
+    owner[$2] = $4
     next
 }
-$1 ~ /^udp(4|6|46)$/ { sockets[port($4)] = 1 }
+$1 == "discord" && $2 ~ /^[1-9][0-9]*$/ { discord[$2] = 1; next }
+# macOS netstat -anlv: process:pid can contain spaces. gencnt distinguishes
+# sockets even when the process reuses the same address and port between ticks.
+$1 ~ /^udp(4|6|46)$/ && port($4) {
+    id = ""
+    for (j=10; j+3<=NF; j++) {
+        if ($j !~ /:[1-9][0-9]*$/) continue
+        pid = $j; sub(/^.*:/, "", pid)
+        generation = $(j+3)
+        if ((pid in discord) && generation ~ /^[[:xdigit:]]{16}$/ && generation !~ /^0+$/)
+            id = pid ":" generation
+        break
+    }
+    p = port($4); number[p]++
+    k = p SUBSEP number[p]
+    proto[k] = $1; bindaddr[k] = $4; remote[k] = $5; identity[k] = id
+}
+function socket_id(local, peer,    p,af,n,k,found,result) {
+    p = port(local); af = family(host(local)) == "inet" ? "udp4" : "udp6"
+    for (n=1; n<=number[p]; n++) {
+        k = p SUBSEP n
+        if (proto[k] != af && proto[k] != "udp46") continue
+        if (bindaddr[k] != "*." p && bindaddr[k] != local) continue
+        if (remote[k] != "*.*" && remote[k] != peer) continue
+        if (++found > 1) return ""
+        result = identity[k]
+    }
+    return result
+}
 END {
     # Consume even rejected hints. Reusing the port cannot revive a closed flow.
     printf "cursor %.0f\n", (highest > cursor ? highest : cursor)
     for (i=1; i<=count && total<64; i++) {
         local = order[i]
         peer = newest[local] > cursor ? target[local] : previous[local]
-        if (!peer || !(port(local) in sockets)) continue
-        print "flow", local, peer
+        if (!peer) continue
+        id = socket_id(local, peer)
+        if (!id || (owner[local] && owner[local] != id)) continue
+        print "flow", local, peer, id
         rules[++total] = "pass out quick " family(host(local)) " proto udp from " host(local) " port " port(local) " to " host(peer) " port " port(peer) " no state"
     }
     print "--"

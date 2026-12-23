@@ -107,8 +107,11 @@ refresh_voice() {
         modified=$(/usr/bin/stat -f %m "$VOICE_FILE") || return 0
         [ "$((now - modified))" -le 8 ] || return 0
     fi
+    # Accept only sockets of the Discord app or one of its bundled helpers.
+    discord_pids=$(/usr/bin/pgrep -f '^/.*[/]Discord( PTB| Canary|PTB|Canary)?[.]app/Contents/' || [ "$?" = 1 ]) || return 0
     snapshot=$(set -o pipefail; {
         printf '%s\n' "$VOICE_STATE"
+        for pid in $discord_pids; do printf 'discord %s\n' "$pid"; done
         /usr/sbin/netstat -anlv -p udp
     } | /usr/bin/awk -v now="$now" -f "$BASE/voice-rules.awk" "$VOICE_FILE" -) || return 0
     # Keep state and PF in sync, including after a failed rule replacement.

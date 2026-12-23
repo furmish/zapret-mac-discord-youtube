@@ -182,8 +182,10 @@ def hints(*items, age=0, serial=1):
     return ''.join(f'{epoch} {src} {dst} {i}\n' for i, (src, dst) in enumerate(items, serial))
 
 
-def rows(*ports):
-    return ''.join(f'udp4 0 0 *.{port} *:* 0 0\n' for port in ports)
+def rows(*ports, proto='udp4', local='*', peer='*.*', pid=42, gen=12):
+    return ''.join(f'{proto} 0 0 {local}.{port} {peer} 50 80 786896 9216 '
+                   f'Discord Helper (:{pid} 00100 00000000 {gen:016x} 00000000 00000800 1 0 000000\n'
+                   for port in ports)
 
 
 def step(hint_text, connections, previous='', seconds=0):
@@ -193,7 +195,7 @@ def step(hint_text, connections, previous='', seconds=0):
         snapshot = subprocess.check_output([
             '/usr/bin/awk', '-v', f'now={int(time.time()) + seconds}',
             '-f', payload / 'voice-rules.awk', hints_file.name, '-',
-        ], input=previous + '\n' + connections, text=True)
+        ], input='discord 42\n' + previous + '\n' + connections, text=True)
         return tuple(snapshot.split('\n--\n', 1)[i].strip() for i in range(2))
 
 
@@ -214,13 +216,19 @@ def test_rules():
     assert rules(v4, rows(54218, 54219), seconds=20) == ''
     assert rules(v4, rows(54219)) == ''
     assert rules(v4, '') == ''
-    assert rules(v4, 'udp4 0 0 192.168.0.16.54218 *:* 0 0\n') == RULE4
+    assert rules(v4, rows(54218, local='192.168.0.16')) == RULE4
     assert rules(v4, rows(54218).replace('udp4', 'tcp4')) == ''
     assert rules(v4[0:0], rows(54218)) == ''
     assert rules(v4, rows(54218), seconds=-30) == ''
     state, _ = step(v4, rows(54218))
     assert rules(v4, rows(54218), state, seconds=20) == RULE4
     assert rules(v4, rows(54219), state, seconds=20) == ''
+    for wrong in [rows(54218, pid=43), rows(54218, gen=13), rows(54218, proto='udp6'),
+                  rows(54218, local='127.0.0.1'), rows(54218, peer='192.0.2.2.53'),
+                  rows(54218) + rows(54218, pid=43)]:
+        assert not rules(v4, wrong, state)
+    assert not rules(v4, rows(54218, pid=43))
+    assert rules(v4, rows(54218, peer='104.29.136.206.19312')) == RULE4
     closed, value = step(v4, '', state)
     assert not value and not rules(v4, rows(54218), closed)
     # Ring wraps and two destinations in one second must select the newest.
@@ -242,9 +250,9 @@ def test_rules():
     assert rules(hints(('192.168.0.16.54218', '104.29.136.206.0')), rows(54218)) == ''
     assert rules(hints(('not-an-ip.54218', '104.29.136.206.19312')), rows(54218)) == ''
     assert rules(hints(('192.168.0.16.54218', '2001:db8::2.50000')), rows(54218)) == ''
-    assert rules(hints(('2001:db8::1.55555', '2001:db8::2.50000')), rows(55555)) == RULE6
-    assert rules(hints(('2001:db8::1.55555', '2001:db8::2.50000')), 'udp6 0 0 *.55555 *:* 0 0\n') == RULE6
-    assert rules(hints(('2001:db8::1.55555', '2001:db8::2.50000')), 'udp46 0 0 *.55555 *:* 0 0\n') == RULE6
+    assert rules(hints(('2001:db8::1.55555', '2001:db8::2.50000')), rows(55555)) == ''
+    assert rules(hints(('2001:db8::1.55555', '2001:db8::2.50000')), rows(55555, proto='udp6')) == RULE6
+    assert rules(hints(('2001:db8::1.55555', '2001:db8::2.50000')), rows(55555, proto='udp46')) == RULE6
     # The cap and deterministic order for a large number of live flows.
     many = hints(*[(f'192.168.0.16.{50000 + i}', f'104.29.136.206.{19300 + i}') for i in range(70)])
     result = rules(many, rows(*range(50000, 50070)))
@@ -262,7 +270,7 @@ def test_supervisor():
     # A non-zero exit can follow a partial socket listing. It must not flush PF.
     body = (payload / 'run.sh').read_text()
     refresh = body[body.index('refresh_voice()'):body.index('release_pf_token()')]
-    refresh = refresh.replace('/usr/sbin/netstat', 'snapshot').replace('/sbin/pfctl', 'pf_mock')
+    refresh = refresh.replace('/usr/bin/pgrep', 'lookup').replace('/usr/sbin/netstat', 'snapshot').replace('/sbin/pfctl', 'pf_mock')
     script = '''
 set -eu
 VOICE_FILE="$1/hints"
@@ -271,6 +279,7 @@ ANCHOR=testing
 VOICE_DIRECT=enabled
 VOICE_RULES=old
 VOICE_STATE=
+lookup() { echo 42; }
 snapshot() { return "$rc"; }
 pf_mock() { cat >/dev/null; }
 log_warning() { :; }
@@ -291,7 +300,7 @@ VOICE_DIRECT=enabled
 # Simulate a child-only flush while a live voice flow still has a socket.
 VOICE_RULES='pass out quick inet proto udp from 192.0.2.1 port 50000 to 192.0.2.2 port 50000 no state'
 VOICE_STATE=
-snapshot() { echo 'udp4 0 0 *.50000 *:* 0 0'; }
+snapshot() { echo 'udp4 0 0 *.50000 *.* 0 0 1000 1000 Discord:42 00100 00000000 0000000000000001'; }
 pf_mock() {
     case "$*" in
         *-sr) echo "$installed_rules" ;;
