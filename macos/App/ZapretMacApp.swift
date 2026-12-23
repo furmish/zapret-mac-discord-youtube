@@ -322,11 +322,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         } else {
             testItem.title = "Тест стратегий"
         }
-        testItem.isEnabled = testing ? !cancellingTest : editable
+        testItem.isEnabled = testing ? !cancellingTest : editable && !waitingForNetwork
         monitorItem.title = monitoringVoice
             ? (cancellingMonitor ? "Сохранение диагностики…" : "Остановить диагностику голоса")
             : "Диагностика голоса Discord…"
-        monitorItem.isEnabled = monitoringVoice ? !cancellingMonitor : editable && !testing
+        monitorItem.isEnabled = monitoringVoice ? !cancellingMonitor : editable && !testing && !waitingForNetwork
         markItem.isHidden = !monitoringVoice || cancellingMonitor
         markItem.title = "Отметить проблему со звуком" + (voiceMarks.isEmpty ? "" : " (\(voiceMarks.count))")
 
@@ -386,7 +386,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 switch result {
                 case .active: description = "перехват активен"
                 case .stopped: description = "служба отвечает, движок остановлен"
-                case .incomplete: description = "движок запущен, перехват не готов"
+                case .incomplete: description = "перехват не готов"
+                case .waiting: description = "ожидание сети"
+                case .vpn: description = "пауза, активен VPN или занят туннель"
                 case .unknown: description = "служба отвечает, проверка не удалась"
                 case nil: description = "служба управления недоступна"
                 }
@@ -432,7 +434,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return image
     }
 
+    private var waitingForNetwork: Bool {
+        fileManager.fileExists(atPath: "/var/run/zapret-macos.waiting")
+    }
+
     private func isRunning() -> Bool {
+        if waitingForNetwork { return true }
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/pgrep")
         process.arguments = ["-x", "utunws"]

@@ -17,7 +17,7 @@ if /bin/launchctl print "$JOB" >/dev/null 2>&1; then
     printf '%s\n' 'Сетевая служба ZapretMac всё ещё загружена.' >&2
     exit 1
 fi
-/bin/rm -f /var/run/zapret-macos.ready /var/run/zapret-macos.engine.pid /var/run/zapret-macos.uploads
+/bin/rm -f /var/run/zapret-macos.waiting /var/run/zapret-macos.ready /var/run/zapret-macos.engine.pid /var/run/zapret-macos.uploads
 /sbin/pfctl -a "$ANCHOR/uploads" -F rules >/dev/null 2>&1 || true
 /sbin/pfctl -a "$ANCHOR" -F all >/dev/null 2>&1 || {
     printf '%s\n' 'Не удалось очистить правила PF ZapretMac.' >&2

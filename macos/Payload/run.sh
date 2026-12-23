@@ -9,6 +9,8 @@ KEEPINIT_FILE=/var/db/zapret-macos.keepinit
 PID_FILE=/var/run/zapret-macos.engine.pid
 READY_FILE=/var/run/zapret-macos.ready
 UPLOAD_FILE=/var/run/zapret-macos.uploads
+WAIT_FILE=/var/run/zapret-macos.waiting
+. "$BASE/network.sh"
 UPLOAD_RULES=
 ENGINE_PID=
 WATCHDOG_PID=
@@ -22,9 +24,17 @@ log_warning() {
     printf '%s run.sh[%s]: %s\n' "$(/bin/date '+%Y-%m-%dT%H:%M:%S%z')" "$$" "$*" >>"$BASE/engine.log" 2>/dev/null || true
 }
 
-if [ -s "$KEEPINIT_FILE" ]; then
-    /usr/sbin/sysctl -w net.inet.tcp.keepinit=7000 >/dev/null
-fi
+restore_keepinit() {
+    if [ -s "$KEEPINIT_FILE" ]; then
+        original=$(/bin/cat "$KEEPINIT_FILE" 2>/dev/null || true)
+        case "$original" in
+            ''|*[!0-9]*) return 1 ;;
+        esac
+        if [ "$(/usr/sbin/sysctl -n net.inet.tcp.keepinit)" = 7000 ] && [ "$original" != 7000 ]; then
+            /usr/sbin/sysctl -w "net.inet.tcp.keepinit=$original" >/dev/null
+        fi
+    fi
+}
 
 clear_intercept() {
     /sbin/pfctl -a "$ANCHOR" -F all >/dev/null 2>&1 || true
@@ -87,7 +97,7 @@ cleanup() {
         kill "$WATCHDOG_PID" >/dev/null 2>&1 || true
         wait "$WATCHDOG_PID" >/dev/null 2>&1 || true
     fi
-    /bin/rm -f "$READY_FILE"
+    /bin/rm -f "$READY_FILE" "$WAIT_FILE"
     clear_intercept
     if [ -n "$ENGINE_PID" ]; then
         kill "$ENGINE_PID" >/dev/null 2>&1 || true
@@ -103,11 +113,12 @@ cleanup() {
     fi
     /bin/rm -f "$PID_FILE" "$UPLOAD_FILE"
     release_pf_token
+    restore_keepinit || true
 }
 
 trap cleanup EXIT
 trap 'exit 1' INT TERM HUP
-/bin/rm -f "$READY_FILE" "$PID_FILE"
+/bin/rm -f "$READY_FILE" "$PID_FILE" "$WAIT_FILE" "$UPLOAD_FILE"
 clear_intercept
 release_pf_token
 # Reclaim only a stale process belonging to this installation. Other
@@ -115,37 +126,12 @@ release_pf_token
 for pid in $(/bin/sh "$BASE/status.sh" --engine-pids); do
     kill -9 "$pid" 2>/dev/null || true
 done
-# A different VPN may own this unit. Never configure a pre-existing tunnel.
-I=0
-while /sbin/ifconfig utun50 >/dev/null 2>&1; do
-    I=$((I + 1))
-    if [ "$I" -gt 30 ]; then
-        log_warning 'utun50 is occupied by another process'
-        exit 1
-    fi
-    sleep 0.1
-done
-
-PHYSICAL_IFACE=$(/sbin/route -n get default | /usr/bin/awk '/interface:/{print $2; exit}')
-GATEWAY=$(/sbin/route -n get default | /usr/bin/awk '/gateway:/{print $2; exit}')
-if [ -z "$PHYSICAL_IFACE" ] || [ -z "$GATEWAY" ]; then
-    log_warning 'No usable IPv4 default route'
-    exit 1
+# Also undo settings left by a previous version or a killed supervisor.
+restore_keepinit
+wait_for_network
+if [ -s "$KEEPINIT_FILE" ]; then
+    /usr/sbin/sysctl -w net.inet.tcp.keepinit=7000 >/dev/null
 fi
-/sbin/ping -c 1 -t 1 "$GATEWAY" >/dev/null 2>&1 || true
-GATEWAY_MAC=$(/usr/sbin/arp -n "$GATEWAY" | /usr/bin/awk '/ at /{print $4; exit}')
-case "$GATEWAY_MAC" in
-    *:*:*:*:*:*) ;;
-    *) log_warning "Unable to resolve gateway $GATEWAY on $PHYSICAL_IFACE"; exit 1 ;;
-esac
-SOURCE_MAC=$(/sbin/ifconfig "$PHYSICAL_IFACE" 2>/dev/null | /usr/bin/awk '/ether /{print $2; exit}')
-PHYSICAL_MTU=$(/sbin/ifconfig "$PHYSICAL_IFACE" 2>/dev/null | /usr/bin/awk '{for (i=1;i<NF;i++) if ($i=="mtu") {print $(i+1); exit}}')
-case "$PHYSICAL_MTU" in ''|*[!0-9]*) exit 1 ;; esac
-[ "$PHYSICAL_MTU" -ge 68 ] || exit 1
-case "$SOURCE_MAC" in
-    *:*:*:*:*:*) ;;
-    *) exit 1 ;;
-esac
 
 gateway6_on_interface() {
     /sbin/route -n get -inet6 default 2>/dev/null | /usr/bin/awk -v iface="$PHYSICAL_IFACE" '

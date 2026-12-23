@@ -58,10 +58,15 @@ if [ -f "$DATA_ROOT/game-ports-udp" ]; then
     ORIGINAL_GAME_UDP_PRESENT=1
     ORIGINAL_GAME_UDP=$(run_user /bin/cat "$DATA_ROOT/game-ports-udp" 2>/dev/null || true)
 fi
-PHYS_IFACE=$(/sbin/route -n get default 2>/dev/null | /usr/bin/awk '/interface:/{print $2; exit}')
+. "$SOURCE/network.sh"
+if ! read_route || ! read_link "$route_iface"; then
+    echo 'Для теста стратегий подключитесь к сети без VPN.' >&2
+    exit 1
+fi
+PHYS_IFACE=$route_iface
 TMP=$(/usr/bin/mktemp -d /tmp/zapret-strategy-test.XXXXXX) || exit 1
 
-if /usr/bin/pgrep -x utunws >/dev/null 2>&1; then ORIGINAL_RUNNING=1; fi
+if /bin/launchctl print system/io.github.furmish.zapretmac >/dev/null 2>&1; then ORIGINAL_RUNNING=1; fi
 
 restore_game_filter() {
     if [ "$ORIGINAL_GAME_FILTER_PRESENT" -eq 1 ]; then
@@ -379,6 +384,10 @@ wait_for_engine() {
     I=0
     while [ "$I" -lt 80 ]; do
         if cancel_requested; then return 2; fi
+        if [ -s /var/run/zapret-macos.waiting ]; then
+            echo 'Перехват приостановлен. Проверьте сеть и VPN.' >&2
+            exit 1
+        fi
         NEW_PID=$(/usr/bin/pgrep -x utunws 2>/dev/null | /usr/bin/head -1)
         if [ -n "$NEW_PID" ] && [ "$NEW_PID" != "$OLD_PID" ] && /bin/sh "$BASE/status.sh" >/dev/null 2>&1; then
             return 0

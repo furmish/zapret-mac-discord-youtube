@@ -10,7 +10,7 @@ import Security
 }
 
 enum NetworkStatus: Int32 {
-    case stopped, incomplete, active, unknown
+    case stopped, incomplete, active, unknown, waiting, vpn
 }
 
 enum ServiceOperation: String {
@@ -122,6 +122,8 @@ extension ServiceControl: ZapretServiceControl {
             case 0: reply(NetworkStatus.active.rawValue)
             case 10: reply(NetworkStatus.stopped.rawValue)
             case 11: reply(NetworkStatus.incomplete.rawValue)
+            case 12: reply(NetworkStatus.waiting.rawValue)
+            case 13: reply(NetworkStatus.vpn.rawValue)
             default: reply(NetworkStatus.unknown.rawValue)
             }
         } catch { reply(NetworkStatus.unknown.rawValue) }
@@ -149,6 +151,7 @@ extension ServiceControl: ZapretServiceControl {
             let runtime = "/Library/Application Support/ZapretMac"
             let needsDeployment = command == .restart &&
                 (!FileManager.default.fileExists(atPath: runtime + "/status.sh") ||
+                 !FileManager.default.fileExists(atPath: runtime + "/network.sh") ||
                  !FileManager.default.contentsEqual(atPath: payload + "/bin/utunws",
                                                     andPath: runtime + "/bin/utunws"))
             let script = needsDeployment ? ServiceOperation.start.script : command.script

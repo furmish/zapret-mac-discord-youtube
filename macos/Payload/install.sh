@@ -34,7 +34,7 @@ fi
 /bin/rm -f "$LEGACY_PLIST"
 /sbin/pfctl -a "$ANCHOR" -F all >/dev/null 2>&1 || true
 /sbin/pfctl -a "$ANCHOR/uploads" -F rules >/dev/null 2>&1 || true
-/bin/rm -f /var/run/zapret-macos.ready /var/run/zapret-macos.engine.pid /var/run/zapret-macos.uploads
+/bin/rm -f /var/run/zapret-macos.waiting /var/run/zapret-macos.ready /var/run/zapret-macos.engine.pid /var/run/zapret-macos.uploads
 /bin/mkdir -p "$DEST"
 # Keep runtime state that only exists in DEST: the copied lists and the logs
 # (launchd appends to zapret.log; run.sh rotates engine.log). A plain
@@ -50,7 +50,6 @@ if [ ! -s "$KEEPINIT_FILE" ]; then
     /usr/sbin/sysctl -n net.inet.tcp.keepinit > "$KEEPINIT_FILE"
     /bin/chmod 600 "$KEEPINIT_FILE"
 fi
-/usr/sbin/sysctl -w net.inet.tcp.keepinit=7000 >/dev/null
 /bin/launchctl enable system/io.github.furmish.zapretmac
 I=0
 while ! /bin/launchctl bootstrap system "$PLIST"; do
@@ -63,7 +62,10 @@ while ! /bin/launchctl bootstrap system "$PLIST"; do
 done
 
 I=0
-while ! /bin/sh "$DEST/status.sh"; do
+while :; do
+    state=0
+    /bin/sh "$DEST/status.sh" || state=$?
+    case "$state" in 0|12|13) break ;; esac
     I=$((I + 1))
     if [ "$I" -gt 100 ]; then
         /bin/sh "$DEST/stop.sh"
