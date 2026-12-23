@@ -37,10 +37,24 @@ def run(script, *args, expected=0):
 
 with tempfile.TemporaryDirectory() as temp:
     waiting = Path(temp) / "zapret-macos.waiting"
-    output = run("set -eu\n" + network + mocks + """
+    output = run("set -eu\n" + network.replace("IFS= read -r event <&5", "read_event") + mocks + """
 WAIT_FILE=$1
 step=0
-sleep() {
+WATCHDOG_PID=
+start_watch() {
+    WATCHDOG_PID=mock
+    exec 5<<EOF
+check
+check
+network
+wake
+check
+network
+EOF
+}
+stop_watch() { exec 5<&-; }
+read_event() {
+    IFS= read -r event <&5
     read -r owner reason < "$WAIT_FILE"
     [ "$owner" = "$$" ] || exit 2
     step=$((step+1))
@@ -69,3 +83,32 @@ wait_for_network
         run(status, expected=code)
     run(status.replace('echo "    pid = 1234"', "return 1"), expected=10)
 print("network wait, resume and supervisor ownership passed")
+
+# Compare two route/link snapshots including missing ARP and changed IPv6.
+run("set -eu\n" + network + mocks + """
+iface=en0
+network_available
+GATEWAY6=
+GATEWAY6_MAC=
+gateway6_on_interface() { echo "$v6"; }
+gateway6_mac() { echo "$v6mac"; }
+v6=
+v6mac=
+same_network wake
+for change in iface=utun3 iface=en1 gateway=10.0.0.2 ip=10.0.0.6 mtu=1420 \
+              mac=01:02:03:04:05:06 v6=fe80::1 active=inactive; do
+    if (export "$change"; same_network network); then echo "$change"; exit 1; fi
+done
+mac='(incomplete)'
+same_network check
+if same_network wake; then exit 2; fi
+mac=$GATEWAY_MAC
+v6=fe80::1
+GATEWAY6=$v6
+v6mac=11:22:33:44:55:66
+GATEWAY6_MAC=$v6mac
+same_network network
+v6mac=11:22:33:44:55:67
+if same_network network; then exit 3; fi
+""")
+print("route, address, MTU and neighbour changes passed")

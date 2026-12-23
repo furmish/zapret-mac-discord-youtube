@@ -9,6 +9,7 @@ KEEPINIT_FILE=/var/db/zapret-macos.keepinit
 PID_FILE=/var/run/zapret-macos.engine.pid
 READY_FILE=/var/run/zapret-macos.ready
 UPLOAD_FILE=/var/run/zapret-macos.uploads
+EVENT_FILE=/var/run/zapret-macos.events
 WAIT_FILE=/var/run/zapret-macos.waiting
 . "$BASE/network.sh"
 UPLOAD_RULES=
@@ -92,11 +93,8 @@ release_pf_token() {
 cleanup() {
     trap - EXIT
     trap '' INT TERM HUP
-    # Prevent a delayed watchdog signal from interrupting cleanup.
-    if [ -n "$WATCHDOG_PID" ]; then
-        kill "$WATCHDOG_PID" >/dev/null 2>&1 || true
-        wait "$WATCHDOG_PID" >/dev/null 2>&1 || true
-    fi
+    stop_watch
+    /bin/rm -f "$EVENT_FILE"
     /bin/rm -f "$READY_FILE" "$WAIT_FILE"
     clear_intercept
     if [ -n "$ENGINE_PID" ]; then
@@ -234,8 +232,7 @@ while [ "$(/bin/cat "$PID_FILE" 2>/dev/null || true)" != "$ENGINE_PID" ] || ! /s
 done
 kill -0 "$ENGINE_PID" 2>/dev/null || exit 1
 /sbin/ifconfig utun50 10.77.0.1 10.77.0.2 netmask 255.255.255.255 mtu "$PHYSICAL_MTU" up
-"$BASE/watchdog.sh" $$ "$ENGINE_PID" &
-WATCHDOG_PID=$!
+start_watch "$ENGINE_PID"
 
 # Hold our own PF reference even when another service enabled PF first.
 PF_ENABLE=$(/sbin/pfctl -E 2>&1) || { log_warning "$PF_ENABLE"; exit 1; }
@@ -288,60 +285,34 @@ install_intercept() {
     kill -0 "$ENGINE_PID" 2>/dev/null || exit 1
     printf '%s\n' "$ENGINE_PID" > "$READY_FILE"
 }
+# A VPN can connect during startup, before the watcher has subscribed.
+same_network network || exit 1
 install_intercept
 log_warning "Engine $ENGINE_PID ready on $PHYSICAL_IFACE gateway $GATEWAY MTU $PHYSICAL_MTU"
 
-# The gateway MAC and interface are captured once and baked into the pf
-# rules and the engine environment, so they cannot be updated in place.
-# Both exits below are deliberate failures: the plist sets KeepAlive with
-# SuccessfulExit=false, so a non-zero status is what makes launchd rebuild
-# the whole setup. Leaving either path as a success would silently keep
-# routing through a stale gateway after the network changed.
-# A clean stop goes through stop.sh, which disables the job first, so
-# these restarts never fight an intentional shutdown.
-SUSPENDED=0
-while kill -0 "$ENGINE_PID" 2>/dev/null; do
-    sleep 1
-    if [ "$SUSPENDED" -eq 0 ]; then refresh_uploads; fi
-    sleep 1
-    CURRENT_IFACE=$(/sbin/route -n get default 2>/dev/null | /usr/bin/awk '/interface:/{print $2; exit}')
-    CURRENT_GATEWAY=$(/sbin/route -n get default 2>/dev/null | /usr/bin/awk '/gateway:/{print $2; exit}')
-    CURRENT_MAC=$(/usr/sbin/arp -n "$GATEWAY" 2>/dev/null | /usr/bin/awk '/ at /{print $4; exit}')
-    case "$CURRENT_MAC" in
-        *:*:*:*:*:*) ;;
-        *) CURRENT_MAC= ;;
+# A failed exit asks launchd to rebuild the engine with the new link data.
+# EOF also means the engine exited or monitoring failed. Never leave PF
+# sending traffic to an unmonitored tunnel.
+while IFS= read -r event <&5; do
+    case "$event" in
+        uploads) refresh_uploads ;;
+        idle) if [ -n "$UPLOAD_RULES" ]; then refresh_uploads; fi ;;
+        network|check|wake)
+            if ! same_network "$event"; then
+                /bin/rm -f "$READY_FILE"
+                clear_intercept
+                sleep 0.5
+                if ! same_network network; then
+                    log_warning 'Network changed, rebuilding interception'
+                    exit 1
+                fi
+                install_intercept
+            elif ! /bin/sh "$BASE/status.sh" --pf-only; then
+                log_warning 'PF disabled or interception rules removed'
+                exit 1
+            fi
+            ;;
     esac
-    CURRENT_SOURCE_MAC=$(/sbin/ifconfig "$PHYSICAL_IFACE" 2>/dev/null | /usr/bin/awk '/ether /{print $2; exit}')
-    CURRENT_MTU=$(/sbin/ifconfig "$PHYSICAL_IFACE" 2>/dev/null | /usr/bin/awk '{for (i=1;i<NF;i++) if ($i=="mtu") {print $(i+1); exit}}')
-    CURRENT_GATEWAY6_MAC=$(gateway6_mac)
-    # An empty ARP/NDP entry is not a change: entries expire when idle. Only a
-    # resolved but different MAC means the next hop moved and the MACs baked
-    # into the engine and the raw sender are stale.
-    if [ "$CURRENT_IFACE" != "$PHYSICAL_IFACE" ] || \
-       [ "$CURRENT_GATEWAY" != "$GATEWAY" ] || \
-       [ "$CURRENT_MTU" != "$PHYSICAL_MTU" ] || \
-       [ "$(gateway6_on_interface)" != "$GATEWAY6" ] || \
-       { [ -n "$CURRENT_MAC" ] && [ "$CURRENT_MAC" != "$GATEWAY_MAC" ]; } || \
-       { [ -n "$CURRENT_SOURCE_MAC" ] && [ "$CURRENT_SOURCE_MAC" != "$SOURCE_MAC" ]; } || \
-       { [ -n "$CURRENT_GATEWAY6_MAC" ] && [ "$CURRENT_GATEWAY6_MAC" != "$GATEWAY6_MAC" ]; }; then
-        if [ "$SUSPENDED" -eq 1 ]; then
-            log_warning "Network change confirmed; restart engine (interface=$CURRENT_IFACE gateway=$CURRENT_GATEWAY MTU=$CURRENT_MTU)"
-            exit 1
-        fi
-        log_warning 'Network change detected; temporarily suspend interception'
-        /bin/rm -f "$READY_FILE"
-        clear_intercept
-        SUSPENDED=1
-    elif [ "$SUSPENDED" -eq 1 ]; then
-        log_warning 'Original network restored; resume interception without restarting'
-        install_intercept
-        SUSPENDED=0
-    elif ! /bin/sh "$BASE/status.sh" --pf-only; then
-        log_warning 'PF disabled or interception rules removed; restart engine'
-        exit 1
-    else
-        refresh_uploads
-    fi
 done
-log_warning "Engine $ENGINE_PID exited; restart service"
+log_warning "Engine $ENGINE_PID or network watcher exited"
 exit 1

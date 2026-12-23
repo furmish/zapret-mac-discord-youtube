@@ -27,13 +27,18 @@ VERSION=$(/usr/bin/plutil -extract CFBundleShortVersionString raw -o - "$ROOT/ma
 /bin/cp "$ROOT/LICENSE" "$RESOURCES/LICENSE"
 /usr/bin/ditto "$ROOT/macos/LaunchDaemons" "$CONTENTS/Library/LaunchDaemons"
 /usr/bin/ditto "$ROOT/macos/Payload" "$RESOURCES/Payload"
+"$CLANG" -O2 -Wall -Wextra -fblocks -isysroot "$SDK" -mmacosx-version-min=14.0 -arch arm64 -arch x86_64 \
+    -framework SystemConfiguration -framework CoreFoundation -framework IOKit \
+    "$ROOT/macos/network-watch.c" -o "$BUILD/network-watch"
+/bin/cp "$BUILD/network-watch" "$RESOURCES/Payload/bin/network-watch"
 /usr/bin/codesign --force --sign - "$BUILD/utunws"
 /bin/cp "$BUILD/utunws" "$RESOURCES/Payload/bin/utunws"
 /bin/cp "$BUILD/voice-audit" "$RESOURCES/Payload/bin/voice-audit"
-/bin/chmod 755 "$MACOS/ZapretMac" "$RESOURCES/Payload/bin/utunws" "$RESOURCES/Payload/bin/voice-audit" "$RESOURCES/Payload/install.sh" "$RESOURCES/Payload/run.sh" "$RESOURCES/Payload/restart.sh" "$RESOURCES/Payload/stop.sh" "$RESOURCES/Payload/test-strategies.sh" "$RESOURCES/Payload/voice-monitor.sh" "$RESOURCES/Payload/status.sh" "$RESOURCES/Payload/update-app.sh" "$RESOURCES/Payload/watchdog.sh"
+/bin/chmod 755 "$MACOS/ZapretMac" "$RESOURCES/Payload/bin/utunws" "$RESOURCES/Payload/bin/voice-audit" "$RESOURCES/Payload/install.sh" "$RESOURCES/Payload/run.sh" "$RESOURCES/Payload/restart.sh" "$RESOURCES/Payload/stop.sh" "$RESOURCES/Payload/test-strategies.sh" "$RESOURCES/Payload/voice-monitor.sh" "$RESOURCES/Payload/status.sh" "$RESOURCES/Payload/update-app.sh" "$RESOURCES/Payload/bin/network-watch"
 SIGN_IDENTITY=${ZAPRET_SIGN_IDENTITY:--}
 /usr/bin/codesign --force --sign "$SIGN_IDENTITY" "$RESOURCES/Payload/bin/utunws"
 /usr/bin/codesign --force --sign "$SIGN_IDENTITY" "$RESOURCES/Payload/bin/voice-audit"
+/usr/bin/codesign --force --sign "$SIGN_IDENTITY" "$RESOURCES/Payload/bin/network-watch"
 /usr/bin/codesign --force --options runtime --sign "$SIGN_IDENTITY" "$APP"
 /bin/rm -f "$DIST/ZapretMac-macOS-universal.zip"
 /usr/bin/ditto -c -k --sequesterRsrc --keepParent "$APP" "$DIST/ZapretMac-macOS-universal.zip"

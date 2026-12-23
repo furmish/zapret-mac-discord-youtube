@@ -72,8 +72,53 @@ wait_for_network() {
             log_warning "Interception paused ($wait_reason)"
             last_reason=$wait_reason
         fi
-        sleep 3
+        if [ -z "$WATCHDOG_PID" ]; then start_watch 0; fi
+        IFS= read -r event <&5 || return 1
     done
+    stop_watch
     /bin/rm -f "$WAIT_FILE"
     if [ -n "$last_reason" ]; then log_warning 'Physical network available'; fi
+}
+
+# Open one private event pipe per generation. Unlink it once connected.
+start_watch() {
+    /bin/rm -f "$EVENT_FILE"
+    /usr/bin/mkfifo -m 600 "$EVENT_FILE"
+    "$BASE/bin/network-watch" "$$" "$1" "$UPLOAD_FILE" >"$EVENT_FILE" &
+    WATCHDOG_PID=$!
+    exec 5<"$EVENT_FILE"
+    /bin/rm -f "$EVENT_FILE"
+}
+
+stop_watch() {
+    if [ -n "$WATCHDOG_PID" ]; then
+        kill "$WATCHDOG_PID" 2>/dev/null || true
+        wait "$WATCHDOG_PID" 2>/dev/null || true
+        WATCHDOG_PID=
+        exec 5<&-
+    fi
+}
+
+same_network() {
+    read_route && [ "$route_iface" = "$PHYSICAL_IFACE" ] &&
+        [ "$route_gateway" = "$GATEWAY" ] && read_link "$PHYSICAL_IFACE" &&
+        [ "$link_mtu" = "$PHYSICAL_MTU" ] && [ "$link_ip" = "$SOURCE_IP" ] &&
+        [ "$link_mac" = "$SOURCE_MAC" ] || return 1
+    [ "$(gateway6_on_interface)" = "$GATEWAY6" ] || return 1
+    current_mac=$(gateway_mac "$PHYSICAL_IFACE" "$GATEWAY")
+    # Idle neighbour entries expire normally. After wake or a network event
+    # resolve the router again before continuing with a cached MAC.
+    if [ -z "$current_mac" ] && [ "$1" != check ]; then
+        /sbin/ping -c 1 -t 1 "$GATEWAY" >/dev/null 2>&1 || true
+        current_mac=$(gateway_mac "$PHYSICAL_IFACE" "$GATEWAY")
+        [ -n "$current_mac" ] || return 1
+    fi
+    [ -z "$current_mac" ] || [ "$current_mac" = "$GATEWAY_MAC" ] || return 1
+    current_mac6=$(gateway6_mac)
+    if [ -n "$GATEWAY6_MAC" ] && [ -z "$current_mac6" ] && [ "$1" != check ]; then
+        /sbin/ping6 -c 1 -W 1000 "$GATEWAY6" >/dev/null 2>&1 || true
+        current_mac6=$(gateway6_mac)
+        [ -n "$current_mac6" ] || return 1
+    fi
+    [ -z "$current_mac6" ] || [ "$current_mac6" = "$GATEWAY6_MAC" ]
 }

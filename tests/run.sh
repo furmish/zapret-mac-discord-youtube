@@ -16,6 +16,7 @@ build/macos/test-checksum
 clang -O2 -Wall -Wextra tests/voice-audit.c -lpcap -o build/macos/test-voice-audit
 build/macos/test-voice-audit
 python3 tests/network.py
+python3 tests/network-watch.py
 python3 tests/voice-monitor.py
 python3 tests/reinject.py
 python3 tests/list-reload.py

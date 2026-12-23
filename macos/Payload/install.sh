@@ -34,7 +34,7 @@ fi
 /bin/rm -f "$LEGACY_PLIST"
 /sbin/pfctl -a "$ANCHOR" -F all >/dev/null 2>&1 || true
 /sbin/pfctl -a "$ANCHOR/uploads" -F rules >/dev/null 2>&1 || true
-/bin/rm -f /var/run/zapret-macos.waiting /var/run/zapret-macos.ready /var/run/zapret-macos.engine.pid /var/run/zapret-macos.uploads
+/bin/rm -f /var/run/zapret-macos.events /var/run/zapret-macos.waiting /var/run/zapret-macos.ready /var/run/zapret-macos.engine.pid /var/run/zapret-macos.uploads
 /bin/mkdir -p "$DEST"
 # Keep runtime state that only exists in DEST: the copied lists and the logs
 # (launchd appends to zapret.log; run.sh rotates engine.log). A plain
@@ -42,7 +42,7 @@ fi
 /usr/bin/rsync -a --delete --exclude=/lists/ --exclude=/engine.log --exclude=/zapret.log "$SOURCE/" "$DEST/"
 /usr/bin/touch "$DEST/ipset-any.txt"
 /usr/sbin/chown -R root:wheel "$DEST"
-/bin/chmod 755 "$DEST/install.sh" "$DEST/run.sh" "$DEST/restart.sh" "$DEST/stop.sh" "$DEST/test-strategies.sh" "$DEST/update-app.sh" "$DEST/watchdog.sh" "$DEST/bin/utunws" "$DEST/bin/voice-audit"
+/bin/chmod 755 "$DEST/install.sh" "$DEST/run.sh" "$DEST/restart.sh" "$DEST/stop.sh" "$DEST/test-strategies.sh" "$DEST/update-app.sh" "$DEST/bin/network-watch" "$DEST/bin/utunws" "$DEST/bin/voice-audit"
 /usr/bin/sed "s|@DATA_ROOT@|$DATA_ROOT|g" "$DEST/io.github.furmish.zapretmac.plist.in" > "$PLIST"
 /usr/sbin/chown root:wheel "$PLIST"
 /bin/chmod 644 "$PLIST"
