@@ -145,5 +145,22 @@ test "$UPLOAD_RULES" = old
 rc=0
 refresh_uploads
 test -z "$UPLOAD_RULES"
+# Simulate a child-only flush while a long-lived socket remains established.
+UPLOAD_RULES='pass out quick inet proto tcp from 192.0.2.1 port 50000 to 192.0.2.2 port 443 flags A/SA no state'
+snapshot() { echo 'tcp4 0 0 192.0.2.1.50000 192.0.2.2.443 ESTABLISHED 0 40000'; }
+pf_mock() {
+    case "$*" in
+        *-sr) echo "$installed_rules" ;;
+        *-v*) : ;;
+        *) cat > "$written" ;;
+    esac
+}
+written="$1/rules"
+installed_rules=pass
+check_upload_anchor
+test ! -e "$written"
+installed_rules=
+check_upload_anchor
+test "$(cat "$written")" = "$UPLOAD_RULES"
 '''
     subprocess.run(['/bin/sh', '-c', script, 'test', tmp, payload], check=True, timeout=5)

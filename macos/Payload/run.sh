@@ -59,7 +59,7 @@ refresh_uploads() {
         printf '%s\n' "$UPLOAD_RULES"
         /usr/sbin/netstat -anlv -p tcp
     } | /usr/bin/awk -v now="$now" -f "$BASE/upload-rules.awk" "$UPLOAD_FILE" -) || return 0
-    [ "$next_rules" != "$UPLOAD_RULES" ] || return 0
+    [ "$next_rules" != "$UPLOAD_RULES" ] || [ "${1:-}" = restore ] || return 0
     # Read old counters before PF replaces the child rules. Log aggregate
     # traffic only, so actual matches can be distinguished from rule creation.
     if [ -n "$UPLOAD_RULES" ]; then
@@ -80,6 +80,14 @@ refresh_uploads() {
     else
         log_warning 'Cannot update HTTPS upload rules'
     fi
+}
+
+check_upload_anchor() {
+    [ -n "$UPLOAD_RULES" ] || return 0
+    # The child anchor may have been flushed without touching the parent.
+    # Preserve the cached tuples, but require a new socket snapshot to reuse them.
+    installed=$(/sbin/pfctl -a "$ANCHOR/uploads" -sr 2>/dev/null) || return 0
+    if [ -z "$installed" ]; then refresh_uploads restore; fi
 }
 
 release_pf_token() {
@@ -310,6 +318,8 @@ while IFS= read -r event <&5; do
             elif ! /bin/sh "$BASE/status.sh" --pf-only; then
                 log_warning 'PF disabled or interception rules removed'
                 exit 1
+            else
+                check_upload_anchor
             fi
             ;;
     esac
