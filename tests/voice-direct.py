@@ -32,10 +32,10 @@ def ipv4_udp(data, sport, dport, dst='192.0.2.2', ident=1):
     return struct.pack('!I', socket.AF_INET) + ip + l4
 
 
-def recv_udp(link, timeout=0.5, quiet=0.04):
+def recv_udp(link, original, timeout=2, quiet=0.04):
     frames = []
     deadline = time.monotonic() + timeout
-    while not frames and time.monotonic() < deadline:
+    while (not frames or frames[-1] != original) and time.monotonic() < deadline:
         link.settimeout(max(0.01, deadline - time.monotonic()))
         try:
             frames.append(link.recv(65535)[28:])
@@ -57,7 +57,7 @@ def make_sender(tun, link):
     def send(data, sport, dport=VOICE_PORT, dst='192.0.2.2'):
         ident[0] += 1
         tun.send(ipv4_udp(data, sport, dport, dst=dst, ident=ident[0]))
-        frames = recv_udp(link)
+        frames = recv_udp(link, data)
         assert frames and frames[-1] == data, (len(frames), len(frames[-1]) if frames else None)
         return frames
 
@@ -67,6 +67,10 @@ def make_sender(tun, link):
 def run_engine(scenario, hints, voice=True, config_bytes=profile):
     tun, child = socket.socketpair(type=socket.SOCK_DGRAM)
     link, wire = socket.socketpair(type=socket.SOCK_DGRAM)
+    # A complete burst can exceed Darwin's default AF_UNIX datagram buffer
+    # before the Python reader is scheduled. Match the strategy test harness.
+    link.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 262144)
+    wire.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 262144)
     link.settimeout(4)
     with tempfile.NamedTemporaryFile() as config, tempfile.TemporaryFile() as log:
         config.write(config_bytes)
