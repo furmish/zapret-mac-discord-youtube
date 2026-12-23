@@ -83,7 +83,7 @@ func drawIcon(_ ctx: CGContext, small: Bool) {
     ctx.endTransparencyLayer()
 }
 
-func render(pixels: Int, points: Int) -> Data {
+func render(pixels: Int, points: Int, installer: Bool = false) -> Data {
     let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: pixels, pixelsHigh: pixels,
                                   bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
                                   colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
@@ -95,17 +95,34 @@ func render(pixels: Int, points: Int) -> Data {
     ctx.clear(CGRect(x: 0, y: 0, width: pixels, height: pixels))
     let scale = CGFloat(pixels) / 1024
     ctx.scaleBy(x: scale, y: scale)
+    if installer {
+        ctx.translateBy(x: 160, y: 160)
+        ctx.scaleBy(x: 0.6875, y: 0.6875)
+    }
     drawIcon(ctx, small: pixels <= 32)
     graphics.flushGraphics()
     bitmap.size = NSSize(width: points, height: points)
     return bitmap.representation(using: .png, properties: [:])!
 }
 
-let iconset = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
-for points in [16, 32, 128, 256, 512] {
-    for scale in [1, 2] {
-        let suffix = scale == 2 ? "@2x" : ""
-        let file = iconset.appendingPathComponent("icon_\(points)x\(points)\(suffix).png")
-        try render(pixels: points * scale, points: points).write(to: file)
+let args = CommandLine.arguments
+if args.count == 3 && args[1] == "render" {
+    let root = URL(fileURLWithPath: args[2], isDirectory: true)
+    for points in [16, 32, 128, 256, 512] {
+        for scale in [1, 2] {
+            let suffix = scale == 2 ? "@2x" : ""
+            let file = root.appendingPathComponent("ZapretMac.iconset/icon_\(points)x\(points)\(suffix).png")
+            try render(pixels: points * scale, points: points).write(to: file)
+        }
     }
+    try render(pixels: 288, points: 144, installer: true)
+        .write(to: root.appendingPathComponent("installer-resources/ZapretMac.png"))
+} else if args.count == 4 && args[1] == "finder" {
+    guard let image = NSImage(contentsOfFile: args[2]),
+          NSWorkspace.shared.setIcon(image, forFile: args[3], options: []) else {
+        fputs("Unable to set the Finder icon for the installer.\n", stderr)
+        exit(1)
+    }
+} else {
+    exit(2)
 }

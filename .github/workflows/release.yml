@@ -85,6 +85,7 @@ jobs:
           gh release create "$TAG" \
             artifact/ZapretMac-macOS-universal.zip \
             "artifact/ZapretMac-$APP_VERSION.pkg" \
+            "artifact/ZapretMac-$APP_VERSION.pkg.zip" \
             --repo "${{ github.repository }}" \
             --target "$SHA" \
             --title "$TAG" \

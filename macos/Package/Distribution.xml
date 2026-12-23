@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<installer-gui-script minSpecVersion="2">
+    <title>ZapretMac</title>
+    <background file="ZapretMac.png" mime-type="image/png" alignment="bottomleft" scaling="none"/>
+    <background-darkAqua file="ZapretMac.png" mime-type="image/png" alignment="bottomleft" scaling="none"/>
+    <options customize="never" require-scripts="false" hostArchitectures="x86_64,arm64"/>
+    <domains enable_anywhere="false" enable_currentUserHome="false" enable_localSystem="true"/>
+    <choices-outline>
+        <line choice="default">
+            <line choice="zapretmac"/>
+        </line>
+    </choices-outline>
+    <choice id="default"/>
+    <choice id="zapretmac" visible="false">
+        <pkg-ref id="io.github.furmish.zapretmac.installer"/>
+    </choice>
+    <pkg-ref id="io.github.furmish.zapretmac.installer" onConclusion="none">ZapretMacComponent.pkg</pkg-ref>
+</installer-gui-script>

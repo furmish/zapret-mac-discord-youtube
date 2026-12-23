@@ -19,9 +19,9 @@ VERSION=$(/usr/bin/plutil -extract CFBundleShortVersionString raw -o - "$ROOT/ma
 /bin/rm -rf "$BUILD"
 /bin/mkdir -p "$MACOS" "$RESOURCES" "$DIST"
 # Build the artwork on the host. The generated icon is shared by both slices.
-/bin/mkdir -p "$BUILD/ZapretMac.iconset"
+/bin/mkdir -p "$BUILD/ZapretMac.iconset" "$BUILD/installer-resources"
 "$SWIFTC" -O -sdk "$SDK" "$ROOT/macos/App/Monogram.swift" "$ROOT/macos/Artwork/main.swift" -o "$BUILD/artwork"
-"$BUILD/artwork" "$BUILD/ZapretMac.iconset"
+"$BUILD/artwork" render "$BUILD"
 /usr/bin/iconutil -c icns -o "$RESOURCES/ZapretMac.icns" "$BUILD/ZapretMac.iconset"
 "$ROOT/macos/build-engine.sh"
 "$ROOT/macos/build-voice-audit.sh"
@@ -52,11 +52,18 @@ PACKAGE_SCRIPTS="$BUILD/package-scripts"
 /usr/bin/ditto "$APP" "$PACKAGE_SCRIPTS/ZapretMac.app"
 /usr/bin/install -m 755 "$ROOT/macos/Install ZapretMac.command" "$PACKAGE_SCRIPTS/install-zapretmac"
 /usr/bin/install -m 755 "$ROOT/macos/Package/postinstall" "$PACKAGE_SCRIPTS/postinstall"
-set -- --nopayload --scripts "$PACKAGE_SCRIPTS" \
-    --identifier io.github.furmish.zapretmac.installer --version "$VERSION"
+/usr/bin/pkgbuild --nopayload --scripts "$PACKAGE_SCRIPTS" \
+    --identifier io.github.furmish.zapretmac.installer --version "$VERSION" "$BUILD/ZapretMacComponent.pkg"
+PKG="$DIST/ZapretMac-$VERSION.pkg"
+set -- --distribution "$ROOT/macos/Package/Distribution.xml" \
+    --package-path "$BUILD" --resources "$BUILD/installer-resources"
 if [ -n "${ZAPRET_INSTALLER_SIGN_IDENTITY:-}" ]; then
     set -- "$@" --sign "$ZAPRET_INSTALLER_SIGN_IDENTITY"
 fi
-/usr/bin/pkgbuild "$@" "$DIST/ZapretMac-$VERSION.pkg"
+/usr/bin/productbuild "$@" "$PKG"
+# The installer artwork travels inside the package. Finder stores its file
+# icon in a resource fork, so include an archive that keeps it in transit.
+"$BUILD/artwork" finder "$RESOURCES/ZapretMac.icns" "$PKG"
+/usr/bin/ditto -c -k --sequesterRsrc "$PKG" "$PKG.zip"
 /usr/bin/file "$MACOS/ZapretMac" "$RESOURCES/Payload/bin/utunws" "$RESOURCES/Payload/bin/voice-audit"
 /usr/bin/codesign --verify --deep --strict "$APP"

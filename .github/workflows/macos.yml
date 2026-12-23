@@ -35,5 +35,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: ZapretMac-Installer
-          path: dist/ZapretMac-*.pkg
+          path: |
+            dist/ZapretMac-*.pkg
+            dist/ZapretMac-*.pkg.zip
           if-no-files-found: error
