@@ -10,6 +10,7 @@
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
+#include "voice-observer.h"
 
 static io_connect_t power;
 static dispatch_source_t networkTimer;
@@ -54,7 +55,7 @@ static void watchExit(pid_t pid)
 
 int main(int argc, char **argv)
 {
-    if (argc != 5) return 2;
+    if (argc != 5 && argc != 7) return 2;
     pid_t parent = atoi(argv[1]), engine = atoi(argv[2]);
     const char *hints = argv[3], *voice = argv[4];
     if (parent <= 1 || getppid() != parent || engine < 0) return 2;
@@ -91,6 +92,7 @@ int main(int argc, char **argv)
             emit("check");
         }
         if (engine) {
+            if (argc == 7) poll_voice(argv[5], argv[6]);
             struct stat st;
             bool present = false, fresh = false;
             if (stat(hints, &st) == 0 && st.st_size > 0) {

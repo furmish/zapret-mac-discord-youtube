@@ -34,7 +34,7 @@ VERSION=$(/usr/bin/plutil -extract CFBundleShortVersionString raw -o - "$ROOT/ma
 /usr/bin/ditto "$ROOT/macos/Payload" "$RESOURCES/Payload"
 "$CLANG" -O2 -Wall -Wextra -fblocks -isysroot "$SDK" -mmacosx-version-min=14.0 -arch arm64 -arch x86_64 \
     -framework SystemConfiguration -framework CoreFoundation -framework IOKit \
-    "$ROOT/macos/network-watch.c" -o "$BUILD/network-watch"
+    "$ROOT/macos/network-watch.c" -lpcap -o "$BUILD/network-watch"
 /bin/cp "$BUILD/network-watch" "$RESOURCES/Payload/bin/network-watch"
 /usr/bin/codesign --force --sign - "$BUILD/utunws"
 /bin/cp "$BUILD/utunws" "$RESOURCES/Payload/bin/utunws"

@@ -15,6 +15,8 @@ clang -O2 -flto=thin -Wno-address-of-packed-member -Infq2 tests/checksum.c -o bu
 build/macos/test-checksum
 clang -O2 -Wall -Wextra tests/voice-audit.c -lpcap -o build/macos/test-voice-audit
 build/macos/test-voice-audit
+clang -O2 -Wall -Wextra tests/voice-observer.c -lpcap -o build/macos/test-voice-observer
+build/macos/test-voice-observer
 python3 tests/packaging.py
 python3 tests/network.py
 python3 tests/network-watch.py

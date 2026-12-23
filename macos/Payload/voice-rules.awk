@@ -33,8 +33,12 @@ $1 == "flow" {
     if (!($2 in newest)) order[++count] = $2
     previous[$2] = $3
     owner[$2] = $4
+    active[$2] = $5
+    started[$2] = $6
     next
 }
+$1 == "sample" { rx[$2,$3,$4] = $5; tx[$2,$3,$4] = $6; next }
+$1 == "voice-unavailable" { unavailable = 1; next }
 $1 == "discord" && $2 ~ /^[1-9][0-9]*$/ { discord[$2] = 1; next }
 # macOS netstat -anlv: process:pid can contain spaces. gencnt distinguishes
 # sockets even when the process reuses the same address and port between ticks.
@@ -67,13 +71,21 @@ function socket_id(local, peer,    p,af,n,k,found,result) {
 END {
     # Consume even rejected hints. Reusing the port cannot revive a closed flow.
     printf "cursor %.0f\n", (highest > cursor ? highest : cursor)
-    for (i=1; i<=count && total<64; i++) {
+    for (i=1; i<=count && candidates<64; i++) {
         local = order[i]
         peer = newest[local] > cursor ? target[local] : previous[local]
         if (!peer) continue
         id = socket_id(local, peer)
         if (!id || (owner[local] && owner[local] != id)) continue
-        print "flow", local, peer, id
+        # A hint proves outbound media only. Require new inbound traffic
+        # on the very same socket and peer after the candidate was created.
+        same = (previous[local] == peer && owner[local] == id)
+        since = same ? started[local] : now
+        direct = same && !unavailable && (active[local] || rx[local,peer,id])
+        if (!direct && now-since > 12) continue
+        candidates++
+        print "flow", local, peer, id, direct, since
+        if (!direct) continue
         rules[++total] = "pass out quick " family(host(local)) " proto udp from " host(local) " port " port(local) " to " host(peer) " port " port(peer) " no state"
     }
     print "--"

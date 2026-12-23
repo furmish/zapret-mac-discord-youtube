@@ -16,6 +16,8 @@ WAIT_FILE=/var/run/zapret-macos.waiting
 UPLOAD_RULES=
 VOICE_RULES=
 VOICE_STATE=
+VOICE_PEERS=
+VOICE_SAMPLES=
 ENGINE_PID=
 WATCHDOG_PID=
 
@@ -46,6 +48,9 @@ clear_intercept() {
     /sbin/pfctl -a "$ANCHOR/voice" -F rules >/dev/null 2>&1 || true
     UPLOAD_RULES=
     VOICE_RULES=
+    VOICE_PEERS=
+    VOICE_SAMPLES=
+    /bin/rm -f "$VOICE_FILE.peers" "$VOICE_FILE.peers.tmp"
     # Retain the ring cursor, never restore old rules after a network change.
     VOICE_STATE=${VOICE_STATE%%'
 '*}
@@ -102,7 +107,7 @@ refresh_voice() {
     [ "$VOICE_DIRECT" = enabled ] || return 0
     [ -s "$VOICE_FILE" ] || return 0
     now=$(/bin/date +%s)
-    if [ -z "$VOICE_RULES" ]; then
+    if [ -z "$VOICE_PEERS" ]; then
         # Avoid enumerating every UDP socket when there are no recent hints.
         modified=$(/usr/bin/stat -f %m "$VOICE_FILE") || return 0
         [ "$((now - modified))" -le 8 ] || return 0
@@ -110,7 +115,7 @@ refresh_voice() {
     # Accept only sockets of the Discord app or one of its bundled helpers.
     discord_pids=$(/usr/bin/pgrep -f '^/.*[/]Discord( PTB| Canary|PTB|Canary)?[.]app/Contents/' || [ "$?" = 1 ]) || return 0
     snapshot=$(set -o pipefail; {
-        printf '%s\n' "$VOICE_STATE"
+        printf '%s\n' "$VOICE_STATE" "$VOICE_SAMPLES"
         for pid in $discord_pids; do printf 'discord %s\n' "$pid"; done
         /usr/sbin/netstat -anlv -p udp
     } | /usr/bin/awk -v now="$now" -f "$BASE/voice-rules.awk" "$VOICE_FILE" -) || return 0
@@ -121,6 +126,26 @@ refresh_voice() {
     next_rules=${snapshot#*"$separator"}
     next_rules=${next_rules#'
 '}
+    # Publish only verified tuples, atomically. No process information or
+    # endpoint is persisted outside the root-only runtime files.
+    peers=
+    while read -r kind local_addr peer_addr owner rest; do
+        if [ "$kind" = flow ]; then
+            peers="$peers$local_addr $peer_addr $owner
+"
+        fi
+    done <<EOF
+$next_state
+EOF
+    if [ "$peers" != "$VOICE_PEERS" ]; then
+        if [ -n "$peers" ]; then
+            (umask 077; printf '%s' "$peers" >"$VOICE_FILE.peers.tmp")
+            /bin/mv -f "$VOICE_FILE.peers.tmp" "$VOICE_FILE.peers"
+        else
+            /bin/rm -f "$VOICE_FILE.peers"
+        fi
+        VOICE_PEERS=$peers
+    fi
     if [ "$next_rules" = "$VOICE_RULES" ] && [ "${1:-}" != restore ]; then
         VOICE_STATE=$next_state
         return 0
@@ -376,7 +401,9 @@ log_warning "Engine $ENGINE_PID ready on $PHYSICAL_IFACE gateway $GATEWAY MTU $P
 # sending traffic to an unmonitored tunnel.
 while IFS= read -r event <&5; do
     case "$event" in
-        uploads|voice|idle) refresh_uploads; refresh_voice ;;
+        sample\ *|voice-unavailable) VOICE_SAMPLES="$VOICE_SAMPLES$event
+" ;;
+        uploads|voice|idle) refresh_uploads; refresh_voice; VOICE_SAMPLES= ;;
         network|check|wake)
             if ! same_network "$event"; then
                 /bin/rm -f "$READY_FILE"

@@ -188,15 +188,25 @@ def rows(*ports, proto='udp4', local='*', peer='*.*', pid=42, gen=12):
                    for port in ports)
 
 
-def step(hint_text, connections, previous='', seconds=0):
+def tick(hint_text, connections, previous='', seconds=0, samples=''):
     with tempfile.NamedTemporaryFile('w') as hints_file:
         hints_file.write(hint_text)
         hints_file.flush()
         snapshot = subprocess.check_output([
             '/usr/bin/awk', '-v', f'now={int(time.time()) + seconds}',
             '-f', payload / 'voice-rules.awk', hints_file.name, '-',
-        ], input='discord 42\n' + previous + '\n' + connections, text=True)
+        ], input='discord 42\n' + previous + '\n' + samples + connections, text=True)
         return tuple(snapshot.split('\n--\n', 1)[i].strip() for i in range(2))
+
+
+def samples(state, rx=1, tx=1):
+    return ''.join('sample ' + ' '.join(line.split()[1:4]) + f' {rx} {tx}\n'
+                   for line in state.splitlines() if line.startswith('flow '))
+
+
+def step(hint_text, connections, previous='', seconds=0):
+    state, _ = tick(hint_text, connections, previous, seconds)
+    return tick(hint_text, connections, state, seconds, samples(state))
 
 
 def rules(*args, **kwargs):
@@ -210,6 +220,12 @@ RULE6 = ('pass out quick inet6 proto udp from 2001:db8::1 port 55555 '
 
 def test_rules():
     v4 = hints(('192.168.0.16.54218', '104.29.136.206.19312'))
+    pending, value = tick(v4, rows(54218))
+    assert not value
+    for evidence in ['', samples(pending, rx=0), samples(pending).replace('19312', '19313'),
+                     samples(pending).replace('42:', '99:'), 'voice-unavailable\n']:
+        assert not tick(v4, rows(54218), pending, 2, evidence)[1]
+    assert tick(v4, rows(54218), pending, 3, samples(pending))[1] == RULE4
     assert rules(v4, rows(54218)) == RULE4
     # The tuple must be fresh and the local port must still be in use.
     assert rules(v4, rows(54218), seconds=20) == ''
@@ -279,6 +295,8 @@ ANCHOR=testing
 VOICE_DIRECT=enabled
 VOICE_RULES=old
 VOICE_STATE=
+VOICE_PEERS=
+VOICE_SAMPLES=
 lookup() { echo 42; }
 snapshot() { return "$rc"; }
 pf_mock() { cat >/dev/null; }
@@ -299,7 +317,8 @@ test "$VOICE_RULES" = old
 VOICE_DIRECT=enabled
 # Simulate a child-only flush while a live voice flow still has a socket.
 VOICE_RULES='pass out quick inet proto udp from 192.0.2.1 port 50000 to 192.0.2.2 port 50000 no state'
-VOICE_STATE=
+VOICE_STATE="cursor 1
+flow 192.0.2.1.50000 192.0.2.2.50000 42:0000000000000001 1 $(date +%s)"
 snapshot() { echo 'udp4 0 0 *.50000 *.* 0 0 1000 1000 Discord:42 00100 00000000 0000000000000001'; }
 pf_mock() {
     case "$*" in
@@ -314,7 +333,9 @@ check_voice_anchor
 test ! -e "$written"
 installed_rules=
 check_voice_anchor
+test -n "$VOICE_RULES"
 test "$(cat "$written")" = "$VOICE_RULES"
+test -s "$VOICE_FILE.peers"
 '''
     with tempfile.TemporaryDirectory() as tmp:
         # The hint must be fresh for the restore path.
