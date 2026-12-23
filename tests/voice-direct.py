@@ -115,6 +115,7 @@ def test_hints():
             assert len(first) == 128 and first.endswith('\n'), repr(first)
             fields = first.split()
             assert fields[1] == '192.0.2.1.50020' and fields[2] == '192.0.2.2.50000', fields
+            assert fields[3] == '1'
             assert abs(int(fields[0]) - time.time()) <= 5, fields
 
             # STUN is a handshake too, and a second flow appends a record.
@@ -176,23 +177,28 @@ def test_retry_and_disabled():
         run_engine(disabled, hints, voice=False)
 
 
-def hints(*items, age=0):
+def hints(*items, age=0, serial=1):
     epoch = int(time.time()) - age
-    return ''.join(f'{epoch} {src} {dst}\n' for src, dst in items)
+    return ''.join(f'{epoch} {src} {dst} {i}\n' for i, (src, dst) in enumerate(items, serial))
 
 
 def rows(*ports):
     return ''.join(f'udp4 0 0 *.{port} *:* 0 0\n' for port in ports)
 
 
-def rules(hint_text, connections, previous='', seconds=0):
+def step(hint_text, connections, previous='', seconds=0):
     with tempfile.NamedTemporaryFile('w') as hints_file:
         hints_file.write(hint_text)
         hints_file.flush()
-        return subprocess.check_output([
+        snapshot = subprocess.check_output([
             '/usr/bin/awk', '-v', f'now={int(time.time()) + seconds}',
             '-f', payload / 'voice-rules.awk', hints_file.name, '-',
-        ], input=previous + '\n' + connections, text=True).strip()
+        ], input=previous + '\n' + connections, text=True)
+        return tuple(snapshot.split('\n--\n', 1)[i].strip() for i in range(2))
+
+
+def rules(*args, **kwargs):
+    return step(*args, **kwargs)[1]
 
 
 RULE4 = 'pass out quick inet proto udp from 192.168.0.16 port 54218 to 104.29.136.206 port 19312 no state'
@@ -212,17 +218,20 @@ def test_rules():
     assert rules(v4, rows(54218).replace('udp4', 'tcp4')) == ''
     assert rules(v4[0:0], rows(54218)) == ''
     assert rules(v4, rows(54218), seconds=-30) == ''
-    # Expired hint: an installed rule lives while its local socket exists.
-    assert rules(v4, rows(54218), RULE4, seconds=20) == RULE4
-    assert rules(v4, rows(54219), RULE4, seconds=20) == ''
-    assert rules(v4, '', RULE4, seconds=20) == ''
-    # A fresh hint for the same local port replaces the old destination.
-    moved = hints(('192.168.0.16.54218', '104.29.136.206.19313'))
-    assert rules(moved, rows(54218), RULE4) == RULE4.replace('19312', '19313')
-    # A second live flow keeps its rule while a fresh hint appears.
-    other = hints(('192.168.0.16.54300', '104.29.136.206.19312'))
+    state, _ = step(v4, rows(54218))
+    assert rules(v4, rows(54218), state, seconds=20) == RULE4
+    assert rules(v4, rows(54219), state, seconds=20) == ''
+    closed, value = step(v4, '', state)
+    assert not value and not rules(v4, rows(54218), closed)
+    # Ring wraps and two destinations in one second must select the newest.
+    moved = hints(('192.168.0.16.54218', '104.29.136.206.19313'), serial=65)
+    for record in [moved, v4 + moved, moved + v4]:
+        next_state, value = step(record, rows(54218), state)
+        assert value == RULE4.replace('19312', '19313')
+        assert rules(record, rows(54218), next_state, seconds=60) == value
+    other = hints(('192.168.0.16.54300', '104.29.136.206.19312'), serial=2)
     newrule = RULE4.replace('54218', '54300')
-    assert rules(other, rows(54218, 54300), RULE4) == newrule + '\n' + RULE4
+    assert set(rules(other, rows(54218, 54300), state).splitlines()) == {newrule, RULE4}
     # Unrelated or malformed previous rules never survive.
     junk = 'pass out quick inet proto tcp from 192.0.2.1 port 50000 to 192.0.2.2 port 443 flags A/SA no state'
     assert rules(other, rows(54218, 54300), junk) == newrule
@@ -261,6 +270,7 @@ BASE="$2"
 ANCHOR=testing
 VOICE_DIRECT=enabled
 VOICE_RULES=old
+VOICE_STATE=
 snapshot() { return "$rc"; }
 pf_mock() { cat >/dev/null; }
 log_warning() { :; }
@@ -280,6 +290,7 @@ test "$VOICE_RULES" = old
 VOICE_DIRECT=enabled
 # Simulate a child-only flush while a live voice flow still has a socket.
 VOICE_RULES='pass out quick inet proto udp from 192.0.2.1 port 50000 to 192.0.2.2 port 50000 no state'
+VOICE_STATE=
 snapshot() { echo 'udp4 0 0 *.50000 *:* 0 0'; }
 pf_mock() {
     case "$*" in
@@ -298,7 +309,7 @@ test "$(cat "$written")" = "$VOICE_RULES"
 '''
     with tempfile.TemporaryDirectory() as tmp:
         # The hint must be fresh for the restore path.
-        Path(tmp, 'hints').write_text(f'{int(time.time())} 192.0.2.1.50000 192.0.2.2.50000\n')
+        Path(tmp, 'hints').write_text(f'{int(time.time())} 192.0.2.1.50000 192.0.2.2.50000 1\n')
         subprocess.run(['/bin/sh', '-c', script, 'test', tmp, payload], check=True, timeout=10)
 
 

@@ -15,6 +15,7 @@ WAIT_FILE=/var/run/zapret-macos.waiting
 . "$BASE/network.sh"
 UPLOAD_RULES=
 VOICE_RULES=
+VOICE_STATE=
 ENGINE_PID=
 WATCHDOG_PID=
 
@@ -45,6 +46,9 @@ clear_intercept() {
     /sbin/pfctl -a "$ANCHOR/voice" -F rules >/dev/null 2>&1 || true
     UPLOAD_RULES=
     VOICE_RULES=
+    # Retain the ring cursor, never restore old rules after a network change.
+    VOICE_STATE=${VOICE_STATE%%'
+'*}
 }
 
 refresh_uploads() {
@@ -103,14 +107,21 @@ refresh_voice() {
         modified=$(/usr/bin/stat -f %m "$VOICE_FILE") || return 0
         [ "$((now - modified))" -le 8 ] || return 0
     fi
-    # Voice sockets are usually unconnected: netstat only confirms that the
-    # local port still exists. The tuple comes from an engine hint or from a
-    # rule that is already installed. A failed snapshot keeps PF unchanged.
-    next_rules=$(set -o pipefail; {
-        printf '%s\n' "$VOICE_RULES"
+    snapshot=$(set -o pipefail; {
+        printf '%s\n' "$VOICE_STATE"
         /usr/sbin/netstat -anlv -p udp
     } | /usr/bin/awk -v now="$now" -f "$BASE/voice-rules.awk" "$VOICE_FILE" -) || return 0
-    [ "$next_rules" != "$VOICE_RULES" ] || [ "${1:-}" = restore ] || return 0
+    # Keep state and PF in sync, including after a failed rule replacement.
+    separator='
+--'
+    next_state=${snapshot%%"$separator"*}
+    next_rules=${snapshot#*"$separator"}
+    next_rules=${next_rules#'
+'}
+    if [ "$next_rules" = "$VOICE_RULES" ] && [ "${1:-}" != restore ]; then
+        VOICE_STATE=$next_state
+        return 0
+    fi
     if [ -n "$VOICE_RULES" ]; then
         totals=$(/sbin/pfctl -a "$ANCHOR/voice" -v -s rules 2>/dev/null |
             /usr/bin/awk '/Packets:.*Bytes:/ {
@@ -123,6 +134,7 @@ refresh_voice() {
         if [ -n "$totals" ]; then log_warning "Direct voice traffic: $totals"; fi
     fi
     if printf '%s\n' "$next_rules" | /sbin/pfctl -q -a "$ANCHOR/voice" -f -; then
+        VOICE_STATE=$next_state
         VOICE_RULES=$next_rules
         count=$(printf '%s\n' "$VOICE_RULES" | /usr/bin/awk 'NF { n++ } END { print n+0 }')
         log_warning "Direct voice media: $count"

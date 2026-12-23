@@ -1,63 +1,50 @@
-# First file: fixed-size hints from the unprivileged engine. Second: macOS
-# previous rules followed by netstat -anlv -p udp. Discord voice sockets are
-# normally unconnected, so netstat only proves that the local port is still
-# in use. The tuple itself must come from a current hint or from a rule that
-# is already installed. The engine cannot supply PF syntax, an interface or
-# a port range.
+# The first file is the engine's fixed-size ring. Never copy a line of it
+# into PF. The second input contains our previous snapshot and netstat.
+function host(endpoint,    h) { h = endpoint; sub(/\.[0-9]+$/, "", h); return h }
+function port(endpoint,    p) {
+    p = endpoint; sub(/^.*\./, "", p)
+    return (p ~ /^[1-9][0-9]*$/ && p+0 <= 65535) ? p : 0
+}
+function family(address,    oct,i) {
+    if (address ~ /^([0-9]+\.){3}[0-9]+$/) {
+        split(address, oct, ".")
+        for (i=1; i<=4; i++) if (oct[i]+0 > 255) return ""
+        return "inet"
+    }
+    if (address ~ /^[0-9a-fA-F:]+$/ && index(address, ":")) return "inet6"
+    return ""
+}
 FILENAME == ARGV[1] {
-    if (NF == 3 && $1 ~ /^[0-9]+$/ && $1 <= now && now - $1 <= 8) {
-        key = $2 SUBSEP $3
-        if (!(key in hint)) {
-            hint[key] = 1
-            order[++hints] = key
-        }
+    if (NF != 4 || $1 !~ /^[0-9]+$/ || $1 > now || now-$1 > 8 ||
+        $4 !~ /^[1-9][0-9]{0,14}$/ || !port($2) || !port($3)) next
+    af = family(host($2))
+    if (!af || af != family(host($3))) next
+    # Slot order is not time order after wrap. One destination per local endpoint.
+    if (!($2 in newest)) order[++count] = $2
+    if ($4+0 > newest[$2]) {
+        newest[$2] = $4+0
+        target[$2] = $3
     }
+    if ($4+0 > highest) highest = $4+0
     next
 }
-$1 == "pass" {
-    active[$0] = 1
-    active_order[++rules] = $0
+$1 == "cursor" { cursor = $2+0; next }
+$1 == "flow" {
+    if (!($2 in newest)) order[++count] = $2
+    previous[$2] = $3
     next
 }
-($1 == "udp4" || $1 == "udp6" || $1 == "udp46") {
-    port = $4
-    sub(/^.*[.:]/, "", port)
-    if (port ~ /^[1-9][0-9]*$/ && port + 0 <= 65535) sockets[port] = 1
-}
+$1 ~ /^udp(4|6|46)$/ { sockets[port($4)] = 1 }
 END {
-    for (i = 1; i <= hints; i++) {
-        split(order[i], pair, SUBSEP)
-        src = pair[1]; dst = pair[2]
-        sport = src; sub(/^.*\./, "", sport); sub(/\.[0-9]+$/, "", src)
-        dport = dst; sub(/^.*\./, "", dport); sub(/\.[0-9]+$/, "", dst)
-        if (sport !~ /^[1-9][0-9]*$/ || sport + 0 > 65535) continue
-        if (dport !~ /^[1-9][0-9]*$/ || dport + 0 > 65535) continue
-        if (src ~ /^([0-9]+\.){3}[0-9]+$/) {
-            if (dst !~ /^([0-9]+\.){3}[0-9]+$/) continue
-            family = "inet"
-        } else if (src ~ /^[0-9a-fA-F:.]+$/ && dst ~ /^[0-9a-fA-F:.]+$/) {
-            family = "inet6"
-        } else continue
-        if (!(sport in sockets)) continue
-        fresh[sport] = 1
-        rule = "pass out quick " family " proto udp from " src " port " sport " to " dst " port " dport " no state"
-        if (!seen[rule]++ && emitted < 64) {
-            print rule
-            emitted++
-        }
+    # Consume even rejected hints. Reusing the port cannot revive a closed flow.
+    printf "cursor %.0f\n", (highest > cursor ? highest : cursor)
+    for (i=1; i<=count && total<64; i++) {
+        local = order[i]
+        peer = newest[local] > cursor ? target[local] : previous[local]
+        if (!peer || !(port(local) in sockets)) continue
+        print "flow", local, peer
+        rules[++total] = "pass out quick " family(host(local)) " proto udp from " host(local) " port " port(local) " to " host(peer) " port " port(peer) " no state"
     }
-    # Without a fresh hint a still-open socket keeps its previous direct rule.
-    # A fresh hint for the same local port replaces the old destination; a
-    # closed socket drops the rule.
-    for (i = 1; i <= rules; i++) {
-        rule = active_order[i]
-        if (rule in seen) continue
-        if (split(rule, f, " ") != 16) continue
-        if (f[2] != "out" || f[3] != "quick" || (f[4] != "inet" && f[4] != "inet6") ||
-            f[5] != "proto" || f[6] != "udp" || f[7] != "from" || f[9] != "port" ||
-            f[11] != "to" || f[13] != "port" || f[15] != "no" || f[16] != "state") continue
-        sport = f[10]
-        if ((sport in fresh) || !(sport in sockets)) continue
-        if (emitted++ < 64) print rule
-    }
+    print "--"
+    for (i=1; i<=total; i++) print rules[i]
 }

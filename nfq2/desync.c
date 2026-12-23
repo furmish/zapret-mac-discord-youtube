@@ -1630,17 +1630,18 @@ static void report_voice_direct(const struct play_state *ps)
 	long fd = strtol(descriptor, &end, 10);
 	if (*end || fd < 3 || fd > INT_MAX) return;
 
-	static unsigned int slot;
+	static uint64_t serial;
 	char src[INET6_ADDRSTRLEN], dst[INET6_ADDRSTRLEN], record[128];
 	ntop46((const struct sockaddr *)&ps->src, src, sizeof(src));
 	ntop46((const struct sockaddr *)&ps->dst, dst, sizeof(dst));
-	int n = snprintf(record, sizeof(record), "%lld %s.%u %s.%u",
-	                 (long long)time(NULL), src, ntohs(ps->dis->udp->uh_sport), dst, ntohs(ps->dis->udp->uh_dport));
+	int n = snprintf(record, sizeof(record), "%lld %s.%u %s.%u %llu",
+	                 (long long)time(NULL), src, ntohs(ps->dis->udp->uh_sport), dst, ntohs(ps->dis->udp->uh_dport),
+	                 (unsigned long long)++serial);
 	if (n < 0 || (size_t)n >= sizeof(record)) return;
 	memset(record + n, ' ', sizeof(record) - n);
 	record[sizeof(record) - 1] = '\n';
 	// Fixed-size ring. A failed write must not disable later attempts.
-	if (pwrite((int)fd, record, sizeof(record), (slot++ % 64) * sizeof(record)) != sizeof(record))
+	if (pwrite((int)fd, record, sizeof(record), ((serial - 1) % 64) * sizeof(record)) != sizeof(record))
 	{
 		track->voice_direct_ms = now + 1000;
 		DLOG_ERR("could not report direct voice flow to supervisor\n");
