@@ -6,6 +6,8 @@
 	<string>ru</string>
 	<key>CFBundleExecutable</key>
 	<string>ZapretMac</string>
+	<key>CFBundleIconFile</key>
+	<string>ZapretMac.icns</string>
 	<key>CFBundleIdentifier</key>
 	<string>io.github.furmish.zapretmac.app</string>
 	<key>CFBundleInfoDictionaryVersion</key>

@@ -18,6 +18,11 @@ VERSION=$(/usr/bin/plutil -extract CFBundleShortVersionString raw -o - "$ROOT/ma
 
 /bin/rm -rf "$BUILD"
 /bin/mkdir -p "$MACOS" "$RESOURCES" "$DIST"
+# Build the artwork on the host. The generated icon is shared by both slices.
+/bin/mkdir -p "$BUILD/ZapretMac.iconset"
+"$SWIFTC" -O -sdk "$SDK" "$ROOT/macos/App/Monogram.swift" "$ROOT/macos/Artwork/main.swift" -o "$BUILD/artwork"
+"$BUILD/artwork" "$BUILD/ZapretMac.iconset"
+/usr/bin/iconutil -c icns -o "$RESOURCES/ZapretMac.icns" "$BUILD/ZapretMac.iconset"
 "$ROOT/macos/build-engine.sh"
 "$ROOT/macos/build-voice-audit.sh"
 "$SWIFTC" -O -parse-as-library -sdk "$SDK" -target x86_64-apple-macos14.0 -framework AppKit "$ROOT/macos/App/"*.swift -o "$BUILD/ZapretMac-x86_64"
