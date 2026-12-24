@@ -12,7 +12,7 @@ app = root / 'build/macos/ZapretMac.app'
 info = plistlib.loads((app / 'Contents/Info.plist').read_bytes())
 version = info['CFBundleShortVersionString']
 icon = Path('Contents/Resources') / info['CFBundleIconFile']
-package = dist / f'ZapretMac-{version}-D.pkg'
+package = dist / f'ZapretMac-{version}.pkg'
 
 with tempfile.TemporaryDirectory() as work:
     tmp = Path(work)
@@ -32,15 +32,16 @@ with tempfile.TemporaryDirectory() as work:
 
     subprocess.run(['pkgutil', '--expand-full', restored, tmp / 'installer'], check=True)
     distribution = ET.parse(tmp / 'installer/Distribution')
-    assert ' · D · ' in distribution.findtext('title')
-    assert info['CFBundleVersion'] == '46'
+    assert distribution.findtext('title') == 'ZapretMac'
+    assert info == plistlib.loads((root / 'macos/Info.plist').read_bytes())
+    assert (root / 'README.md').read_text().splitlines()[0] == '# ZapretMac ' + version
     for key in ('background', 'background-darkAqua'):
         name = distribution.find(key).attrib['file']
         assert (tmp / 'installer/Resources' / name).is_file()
     component = tmp / 'installer/ZapretMacComponent.pkg'
     assert ET.parse(component / 'PackageInfo').getroot().get('version') == version
     assert os.access(component / 'Scripts/postinstall', os.X_OK)
-    subprocess.run(['ditto', '-x', '-k', dist / 'ZapretMac-macOS-D-universal.zip', tmp / 'update'], check=True)
+    subprocess.run(['ditto', '-x', '-k', dist / 'ZapretMac-macOS-universal.zip', tmp / 'update'], check=True)
     for parent in (component / 'Scripts', tmp / 'update'):
         bundle = parent / app.name
         subprocess.run(['codesign', '--verify', '--deep', '--strict', bundle], check=True)
@@ -51,4 +52,4 @@ with tempfile.TemporaryDirectory() as work:
             assert (payload / script.name).read_bytes() == script.read_bytes()
         assert (payload / 'bin/utunws').read_bytes() == (app / 'Contents/Resources/Payload/bin/utunws').read_bytes()
 
-print('Installer, Finder metadata, experiment ID, payload and update bundle OK.')
+print('Installer, Finder metadata, version, payload and update bundle OK.')

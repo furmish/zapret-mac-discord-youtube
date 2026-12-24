@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <installer-gui-script minSpecVersion="2">
-    <title>ZapretMac · D · HTTPS через движок</title>
+    <title>ZapretMac</title>
     <background file="ZapretMac.png" mime-type="image/png" alignment="bottomleft" scaling="none"/>
     <background-darkAqua file="ZapretMac.png" mime-type="image/png" alignment="bottomleft" scaling="none"/>
     <options customize="never" require-scripts="false" hostArchitectures="x86_64,arm64"/>

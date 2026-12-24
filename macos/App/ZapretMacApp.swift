@@ -235,7 +235,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         startStopItem = NSMenuItem(title: "Запустить", action: #selector(toggleService), keyEquivalent: "")
         startStopItem.target = self
-        menu.addItem(withTitle: "Эксперимент D · HTTPS через движок", action: nil, keyEquivalent: "")
         menu.addItem(networkStatusItem)
         menu.addItem(startStopItem)
 
@@ -337,7 +336,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if updating {
             versionItem.title = "Установка обновления…"
         } else if let release = availableRelease {
-            versionItem.title = "Версия \(currentVersion) · D — обновить до \(displayVersion(release.tagName))"
+            versionItem.title = "Версия \(currentVersion) — обновить до \(displayVersion(release.tagName))"
         } else {
             versionItem.title = versionTitle
         }
@@ -564,7 +563,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private var versionTitle: String {
-        "Версия \(currentVersion) · D"
+        "Версия \(currentVersion)"
     }
 
     private func displayVersion(_ version: String) -> String {
@@ -669,7 +668,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func monitorVoice() {
-        let report = dataRoot.appendingPathComponent("voice-monitor-D.txt")
+        let report = dataRoot.appendingPathComponent("voice-monitor.txt")
         let cancel = dataRoot.appendingPathComponent("voice-monitor-cancel")
         if monitoringVoice {
             do {

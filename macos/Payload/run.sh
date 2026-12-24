@@ -265,10 +265,10 @@ export ZAPRET_IFACE="$PHYSICAL_IFACE"
 export ZAPRET_GATEWAY_MAC="$GATEWAY_MAC"
 export ZAPRET_GATEWAY6_MAC="$GATEWAY6_MAC"
 export ZAPRET_UTUN_UNIT=51
-# Experiment D keeps TCP/443 on the normal path. Only direct voice may
+# Keep TCP/443 on the normal path. Only direct voice may
 # publish hints to the supervisor. Clean up prior upload state on startup.
 unset ZAPRET_UPLOAD_FD
-log_warning "Experiment D · HTTPS upload PF bypass disabled · $STRATEGY · IPSet $IPSET_MODE"
+log_warning "$STRATEGY · IPSet $IPSET_MODE"
 if [ "$VOICE_DIRECT" = enabled ]; then
     /bin/rm -f "$VOICE_FILE"
     (umask 077; : >"$VOICE_FILE")

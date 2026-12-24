@@ -132,14 +132,13 @@ with tempfile.TemporaryDirectory(prefix='zapret-monitor-') as directory:
     test_script.write_text(script)
     subprocess.run(['/bin/sh', str(test_script), str(base), str(data), '501'],
                    env={**os.environ, 'TEST_CANCEL': str(cancel)}, timeout=10, check=True)
-    report = (data / 'voice-monitor-D.txt').read_text()
-    assert 'Эксперимент D' in report
+    report = (data / 'voice-monitor.txt').read_text()
     assert 'Прямой голос Discord · disabled' in report
     (data / 'voice-direct').write_text('enabled\n')
     cancel.unlink(missing_ok=True)
     subprocess.run(['/bin/sh', str(test_script), str(base), str(data), '501'],
                    env={**os.environ, 'TEST_CANCEL': str(cancel)}, timeout=10, check=True)
-    assert 'Прямой голос Discord · enabled' in (data / 'voice-monitor-D.txt').read_text()
+    assert 'Прямой голос Discord · enabled' in (data / 'voice-monitor.txt').read_text()
     assert 'PF-RULE 192.0.2.1.52343 104.29.147.35.19315 8 420' in report, report[:900]
     assert 'general-alt4' in report
     assert 'Discord.123,en0,100,200' in report

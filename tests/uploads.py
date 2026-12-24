@@ -120,12 +120,9 @@ def verify(engine):
     print('HTTPS uploads: IPv4/IPv6 rules, expiry, socket isolation and YouTube WS exclusion OK.')
 
 
-if __name__ == '__main__':
-    verify(root / 'build/macos/test-engine')
-
 # The engine still supports reporting when explicitly requested by the
-# test above. The packaged supervisor must never enable it in experiment D.
-def verify_experiment():
+# test above. The packaged supervisor must never enable it during normal operation.
+def verify_supervisor():
     app = root / 'build/macos/ZapretMac.app/Contents/Resources/Payload'
     body = (app / 'run.sh').read_text()
     assert 'refresh_uploads' not in body and 'check_upload_anchor' not in body
@@ -171,8 +168,9 @@ capture_rules() { cat; }
                 assert (b'inet6 proto udp' in rules) == bool(gateway)
                 subprocess.run(['/sbin/pfctl', '-n', '-q', '-a', 'com.apple/zapret-macos',
                                 '-f', '-'], input=rules, check=True)
-    print('D: no HTTPS upload descriptor or PF bypass, voice and IPv4/IPv6 rules OK.')
+    print('No HTTPS upload descriptor or PF bypass, voice and IPv4/IPv6 rules OK.')
 
 
 if __name__ == '__main__':
-    verify_experiment()
+    verify(root / 'build/macos/test-engine')
+    verify_supervisor()
