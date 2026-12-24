@@ -32,6 +32,9 @@ with tempfile.TemporaryDirectory() as work:
 
     subprocess.run(['pkgutil', '--expand-full', restored, tmp / 'installer'], check=True)
     distribution = ET.parse(tmp / 'installer/Distribution')
+    assert distribution.findtext('title') == 'ZapretMac'
+    assert info == plistlib.loads((root / 'macos/Info.plist').read_bytes())
+    assert (root / 'README.md').read_text().splitlines()[0] == '# ZapretMac ' + version
     for key in ('background', 'background-darkAqua'):
         name = distribution.find(key).attrib['file']
         assert (tmp / 'installer/Resources' / name).is_file()
@@ -44,4 +47,9 @@ with tempfile.TemporaryDirectory() as work:
         subprocess.run(['codesign', '--verify', '--deep', '--strict', bundle], check=True)
         assert (bundle / icon).read_bytes() == (app / icon).read_bytes()
 
-print('App icon, installer artwork, Finder metadata and update bundle OK.')
+        payload = bundle / 'Contents/Resources/Payload'
+        for script in (root / 'macos/Payload').glob('*.sh'):
+            assert (payload / script.name).read_bytes() == script.read_bytes()
+        assert (payload / 'bin/utunws').read_bytes() == (app / 'Contents/Resources/Payload/bin/utunws').read_bytes()
+
+print('Installer, Finder metadata, version, payload and update bundle OK.')

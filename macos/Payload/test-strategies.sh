@@ -87,6 +87,10 @@ restore() {
     set_progress 'Восстановление настроек'
     printf '%s\n' "$ORIGINAL_STRATEGY" | write_user_file "$DATA_ROOT/selected-strategy"
     restore_game_filter
+    # Stop/Quit requests should not start a fresh engine during teardown.
+    if [ -f "$CANCEL" ] && [ "$(run_user /usr/bin/head -c 4 "$CANCEL" 2>/dev/null)" = stop ]; then
+        ORIGINAL_RUNNING=0
+    fi
     if [ "$ORIGINAL_RUNNING" -eq 1 ]; then
         if [ "$INSTALLED" -eq 1 ]; then
             "$BASE/restart.sh" >/dev/null 2>&1 || true

@@ -3,6 +3,8 @@ set -eu
 root=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 cd "$root"
 arch=$(uname -m)
+swiftc -parse-as-library macos/App/ServiceControl.swift macos/App/ServiceMenuState.swift tests/menu-state.swift -o build/macos/test-menu-state
+build/macos/test-menu-state
 set --
 for src in nfq2/*.c; do
     case "$src" in nfq2/macsend.c|nfq2/macos_utun.c) continue ;; esac
@@ -19,6 +21,7 @@ clang -O2 -Wall -Wextra tests/voice-observer.c -lpcap -o build/macos/test-voice-
 build/macos/test-voice-observer
 python3 tests/packaging.py
 python3 tests/network.py
+python3 tests/shutdown.py
 python3 tests/network-watch.py
 python3 tests/voice-monitor.py
 python3 tests/reinject.py

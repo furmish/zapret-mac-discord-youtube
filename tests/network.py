@@ -75,7 +75,7 @@ wait_for_network
     assert output.count("paused") == 3 and output.count("available") == 1, output
 
     status = (payload / "status.sh").read_text().replace("/var/run/", temp + "/")
-    status = status.replace("/bin/launchctl", "mock_job").replace("/usr/bin/pgrep", "false")
+    status = status.replace("/sbin/pfctl", "false").replace("/bin/launchctl", "mock_job").replace("/usr/bin/pgrep", "false")
     status = 'mock_job() { echo "    pid = 1234"; }\n' + status
     for marker, code in (("1234 network", 12), ("1234 vpn", 13),
                          ("1233 vpn", 11), ("1234 invalid", 11)):
@@ -112,3 +112,34 @@ v6mac=11:22:33:44:55:67
 if same_network network; then exit 3; fi
 """)
 print("route, address, MTU and neighbour changes passed")
+
+# A readiness marker can disappear while PF is being queried. Use the shell's
+# own PID to exercise kill -0 without starting or signalling a real engine.
+with tempfile.TemporaryDirectory() as temp:
+    check = (payload / "status.sh").read_text().replace("/var/run/", temp + "/")
+    for command in ["/bin/launchctl", "/usr/bin/pgrep", "/sbin/ifconfig", "/sbin/pfctl", "/bin/ps"]:
+        check = check.replace(command, "mock_" + Path(command).name)
+    setup = r'''
+cd "$1" || exit 99
+echo $$ > zapret-macos.ready
+echo $$ > zapret-macos.engine.pid
+mock_launchctl() { echo 'pid = 1234'; }
+mock_ps() { echo 1234; }
+mock_pgrep() { echo $$; }
+mock_ifconfig() { echo 'inet 10.77.0.1 --> 10.77.0.2'; }
+mock_pfctl() {
+    case "$1" in
+      -s) echo 'Status: Enabled' ;;
+      -sr) echo 'anchor "com.apple/*" all' ;;
+      -a)
+        if [ "$scenario" = restart ]; then rm zapret-macos.ready; fi
+        echo 'pass out route-to (utun50 10.77.0.2) inet proto tcp from any to any'
+        if [ "$scenario" != missing ]; then
+            echo 'pass out route-to (utun50 10.77.0.2) inet proto udp from any to any'
+        fi ;;
+    esac
+}
+'''
+    for scenario, expected in [('active', 0), ('restart', 11), ('missing', 11)]:
+        run('scenario=' + scenario + '\n' + setup + check, temp, expected=expected)
+print("Status: ready, lost readiness during PF snapshot and missing UDP rules OK.")

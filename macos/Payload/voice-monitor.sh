@@ -86,7 +86,7 @@ START=$(/bin/date +%s)
     printf 'Стратегия: '; /usr/bin/sudo -u "#$TEST_UID" /bin/cat "$DATA_ROOT/selected-strategy" 2>/dev/null || true
     printf 'IPSet: '; /usr/bin/sudo -u "#$TEST_UID" /bin/cat "$DATA_ROOT/ipset-mode" 2>/dev/null || true
     mode=$(/usr/bin/sudo -u "#$TEST_UID" /bin/cat "$DATA_ROOT/voice-direct" 2>/dev/null || true)
-    [ "$mode" = disabled ] || mode=enabled
+    [ "$mode" = enabled ] || mode=disabled
     printf '\nПрямой голос Discord · %s\n' "$mode"
     printf '\nСнимки реальных TCP/UDP соединений Discord. bytes_in/out — счётчики ОС.\n'
     printf 'Пакеты с неизвестными портами видны здесь, если ОС публикует сокет.\n'

@@ -8,24 +8,43 @@ CONFIG_FILE=/var/run/zapret-macos.conf
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname "$0")" && pwd) || exit 1
 status=0
 
-/bin/launchctl disable "$JOB" >/dev/null || status=1
-if /bin/launchctl print "$JOB" >/dev/null 2>&1; then
-    /bin/launchctl bootout "$JOB" >/dev/null 2>&1 || true
+# bootout can return before launchd finishes tearing down a generation.
+# Don't race the supervisor's EXIT trap or a pending KeepAlive restart.
+loaded() { /bin/launchctl print "$JOB" >/dev/null 2>&1; }
+if loaded || [ -e /Library/LaunchDaemons/io.github.furmish.zapretmac.plist ]; then
+    /bin/launchctl disable "$JOB" >/dev/null || status=1
 fi
-# Never clear the shared anchor while launchd can still start a new process.
-if /bin/launchctl print "$JOB" >/dev/null 2>&1; then
-    printf '%s\n' 'Сетевая служба ZapretMac всё ещё загружена.' >&2
-    exit 1
-fi
+attempt=0
+while loaded; do
+    if [ "$attempt" -ge 60 ]; then
+        printf '%s\n' 'Сетевая служба ZapretMac всё ещё загружена.' >&2
+        exit 1
+    fi
+    if [ $((attempt % 10)) -eq 0 ]; then
+        /bin/launchctl bootout "$JOB" >/dev/null 2>&1 || true
+    fi
+    attempt=$((attempt + 1))
+    /bin/sleep 0.1
+done
 /bin/rm -f /var/run/zapret-macos.events /var/run/zapret-macos.waiting /var/run/zapret-macos.ready /var/run/zapret-macos.engine.pid /var/run/zapret-macos.uploads /var/run/zapret-macos.voice /var/run/zapret-macos.voice.peers /var/run/zapret-macos.voice.peers.tmp
-/sbin/pfctl -a "$ANCHOR/uploads" -F rules >/dev/null 2>&1 || true
-/sbin/pfctl -a "$ANCHOR/voice" -F rules >/dev/null 2>&1 || true
-/sbin/pfctl -a "$ANCHOR" -F all >/dev/null 2>&1 || {
-    printf '%s\n' 'Не удалось очистить правила PF ZapretMac.' >&2
+# A concurrent cleanup can already have removed the anchor. Accept an
+# empty ruleset, but never report success if unloading left rules behind.
+for anchor in "$ANCHOR/uploads" "$ANCHOR/voice" "$ANCHOR"; do
+    what=rules
+    if [ "$anchor" = "$ANCHOR" ]; then what=all; fi
+    flushed=0
+    /sbin/pfctl -a "$anchor" -F "$what" >/dev/null 2>&1 && flushed=1
+    if rules=$(/sbin/pfctl -a "$anchor" -sr 2>/dev/null); then
+        [ -n "$rules" ] || continue
+    elif [ "$flushed" = 1 ]; then
+        continue
+    fi
+    printf '%s\n' "Не удалось очистить правила PF ZapretMac ($anchor)." >&2
     status=1
-}
-for pid in $(/bin/sh "$SCRIPT_DIR/status.sh" --engine-pids); do
-    kill -9 "$pid" 2>/dev/null || true
+done
+workers() { /bin/sh "$SCRIPT_DIR/status.sh" --worker-pids; }
+for pid in $(workers); do
+    kill -TERM "$pid" 2>/dev/null || true
 done
 
 if [ -s "$TOKEN_FILE" ]; then
@@ -60,16 +79,21 @@ fi
 
 # Give the kernel time to release the tunnel after the engine exits.
 attempt=0
-while /bin/sh "$SCRIPT_DIR/status.sh" --engine-pids >/dev/null 2>&1 ||
+while workers >/dev/null 2>&1 ||
       /sbin/ifconfig utun50 2>/dev/null | /usr/bin/grep -q 'inet 10[.]77[.]0[.]1 --> 10[.]77[.]0[.]2'; do
     attempt=$((attempt + 1))
+    if [ "$attempt" -eq 10 ]; then
+        for pid in $(workers); do
+            kill -KILL "$pid" 2>/dev/null || true
+        done
+    fi
     if [ "$attempt" -ge 30 ]; then
         printf '%s\n' 'Движок или туннель ZapretMac всё ещё активен.' >&2
         exit 1
     fi
     /bin/sleep 0.1
 done
-if /bin/launchctl print "$JOB" >/dev/null 2>&1; then
+if loaded; then
     printf '%s\n' 'Сетевая служба ZapretMac всё ещё загружена.' >&2
     exit 1
 fi
