@@ -112,3 +112,34 @@ v6mac=11:22:33:44:55:67
 if same_network network; then exit 3; fi
 """)
 print("route, address, MTU and neighbour changes passed")
+
+# A readiness marker can disappear while PF is being queried. Use the shell's
+# own PID to exercise kill -0 without starting or signalling a real engine.
+with tempfile.TemporaryDirectory() as temp:
+    check = (payload / "status.sh").read_text().replace("/var/run/", temp + "/")
+    for command in ["/bin/launchctl", "/usr/bin/pgrep", "/sbin/ifconfig", "/sbin/pfctl", "/bin/ps"]:
+        check = check.replace(command, "mock_" + Path(command).name)
+    setup = r'''
+cd "$1" || exit 99
+echo $$ > zapret-macos.ready
+echo $$ > zapret-macos.engine.pid
+mock_launchctl() { echo 'pid = 1234'; }
+mock_ps() { echo 1234; }
+mock_pgrep() { echo $$; }
+mock_ifconfig() { echo 'inet 10.77.0.1 --> 10.77.0.2'; }
+mock_pfctl() {
+    case "$1" in
+      -s) echo 'Status: Enabled' ;;
+      -sr) echo 'anchor "com.apple/*" all' ;;
+      -a)
+        if [ "$scenario" = restart ]; then rm zapret-macos.ready; fi
+        echo 'pass out route-to (utun50 10.77.0.2) inet proto tcp from any to any'
+        if [ "$scenario" != missing ]; then
+            echo 'pass out route-to (utun50 10.77.0.2) inet proto udp from any to any'
+        fi ;;
+    esac
+}
+'''
+    for scenario, expected in [('active', 0), ('restart', 11), ('missing', 11)]:
+        run('scenario=' + scenario + '\n' + setup + check, temp, expected=expected)
+print("Status: ready, lost readiness during PF snapshot and missing UDP rules OK.")

@@ -10,7 +10,7 @@ import Security
 }
 
 enum NetworkStatus: Int32 {
-    case stopped, incomplete, active, unknown, waiting, vpn
+    case stopped, incomplete, active, unknown, waiting, vpn, unavailable
 }
 
 enum ServiceOperation: String {

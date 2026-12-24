@@ -3,6 +3,8 @@ set -eu
 root=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 cd "$root"
 arch=$(uname -m)
+swiftc -parse-as-library macos/App/ServiceControl.swift macos/App/ServiceMenuState.swift tests/menu-state.swift -o build/macos/test-menu-state
+build/macos/test-menu-state
 set --
 for src in nfq2/*.c; do
     case "$src" in nfq2/macsend.c|nfq2/macos_utun.c) continue ;; esac

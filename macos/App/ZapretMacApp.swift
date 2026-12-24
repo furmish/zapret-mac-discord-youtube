@@ -79,9 +79,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var statusConnection: NSXPCConnection?
     private var menuOpen = false
     private var appearanceObservation: NSKeyValueObservation?
-    private var lastNetworkStatus: NetworkStatus? {
-        didSet { updateStatusIcon() }
-    }
+    private var service = ServiceMenuState()
+    private var operationConnection: NSXPCConnection?
+    private var refreshingOnOpen = false
     private var nextStatusCheck = Date.distantPast
     private var startStopItem = NSMenuItem()
     private var testItem = NSMenuItem()
@@ -98,8 +98,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var strategies: [Strategy] = []
     private var timer: Timer?
     private var updateTimer: Timer?
-    private var busy = false
-    private var quitting = false
+    private var busy: Bool { service.operation != nil || monitoringVoice || testing }
     private var quitItem = NSMenuItem()
     private var testing = false
     private var cancellingTest = false
@@ -138,6 +137,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // Restore the order left by the last complete strategy test.
         applyStrategyRanking()
         buildMenu()
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(refreshAfterWake),
+            name: NSWorkspace.didWakeNotification, object: nil)
         configureLoginAgentIfNeeded()
         refreshMenu()
         showPendingUpdateError()
@@ -165,7 +166,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func scheduleRefresh() {
         timer?.invalidate()
-        let interval: TimeInterval = menuOpen ? 1 : 15
+        let interval: TimeInterval = menuOpen ? 1 : 5
         let refreshTimer = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
             guard let self else { return }
             if self.menuOpen { self.refreshMenu() }
@@ -177,9 +178,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         timer = refreshTimer
     }
 
+    @objc private func refreshAfterWake() {
+        invalidateProbe()
+        service.expire()
+        refreshMenu()
+    }
+
     func menuWillOpen(_ menu: NSMenu) {
         menuOpen = true
-        nextStatusCheck = .distantPast
+        invalidateProbe()
+        refreshingOnOpen = service.permitsProbe && !busy
         scheduleRefresh()
         refreshMenu()
     }
@@ -230,6 +238,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         appearanceObservation = statusItem.button?.observe(\.effectiveAppearance, options: [.initial]) { [weak self] _, _ in
             self?.updateStatusIcon()
         }
+        // AppKit would otherwise override our isEnabled flags during tracking.
+        menu.autoenablesItems = false
+        networkStatusItem.isEnabled = false
         statusItem.menu = menu
         menu.delegate = self
 
@@ -305,17 +316,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         quitItem = NSMenuItem(title: "Выход", action: #selector(quitApp), keyEquivalent: "q")
         quitItem.target = self
         menu.addItem(quitItem)
+        for item in menu.items { item.submenu?.autoenablesItems = false }
     }
 
     private func refreshMenu() {
         guard statusItem != nil else { return }
-        let running = isRunning()
-        // An update holds the privileged service for its whole download and
-        // verification. Do not let other menu actions queue behind it.
-        let editable = !busy && !updating
-        startStopItem.title = running ? "Остановить" : "Запустить"
         checkNetworkStatus()
-        let selectedStrategy = readState(from: dataRoot.appendingPathComponent("selected-strategy"))
+        let editable = !busy && !updating && service.known && !refreshingOnOpen
+        networkStatusItem.title = "Состояние — " + (refreshingOnOpen ? "проверка…" : service.description)
+        statusItem.button?.toolTip = networkStatusItem.title
+        updateStatusIcon()
+        startStopItem.title = service.wantsStop || monitoringVoice ? "Остановить" : "Запустить"
+        if !service.known && !service.wantsStop && !monitoringVoice {
+            startStopItem.title = service.status == nil ? "Проверка…" : "Проверить состояние"
+        }
+        if service.transition == .stop || service.transition == .quit {
+            startStopItem.title = "Остановка…"
+        }
+        for item in menu.items where item.submenu != nil { item.isEnabled = editable }
+        let saved = readState(from: dataRoot.appendingPathComponent("selected-strategy"))
+        let selectedStrategy = strategies.contains { $0.id == saved } ? saved : "general-simple-fake"
         for item in strategyItems {
             item.state = item.representedObject as? String == selectedStrategy ? .on : .off
             item.isEnabled = editable
@@ -323,16 +343,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         for item in profileModeItems {
             guard let option = item.representedObject as? [String] else { continue }
             let value = readState(from: dataRoot.appendingPathComponent(option[0]))
-            item.state = (value.isEmpty ? option[2] : value) == option[1] ? .on : .off
+            let valid = profileModeItems.contains { other in
+                guard let pair = other.representedObject as? [String] else { return false }
+                return pair[0] == option[0] && pair[1] == value
+            }
+            item.state = (valid ? value : option[2]) == option[1] ? .on : .off
             item.isEnabled = editable && !testing
         }
-        let selectedIPSet = readState(from: dataRoot.appendingPathComponent("ipset-mode"))
+        let mode = readState(from: dataRoot.appendingPathComponent("ipset-mode"))
+        let selectedIPSet = ["loaded", "any"].contains(mode) ? mode : "none"
         for item in ipsetItems {
             item.state = item.representedObject as? String == selectedIPSet ? .on : .off
             item.isEnabled = editable
         }
-        startStopItem.isEnabled = editable
-        quitItem.isEnabled = !busy && !testing && !updating
+        startStopItem.isEnabled = !updating && service.canStop && !refreshingOnOpen &&
+            (service.status != nil || service.wantsStop || monitoringVoice)
+        quitItem.isEnabled = !updating && service.canStop
         if updating {
             versionItem.title = "Установка обновления…"
         } else if let release = availableRelease {
@@ -340,22 +366,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         } else {
             versionItem.title = versionTitle
         }
-        versionItem.isEnabled = availableRelease != nil && !busy && !testing && !updating
+        versionItem.isEnabled = availableRelease != nil && editable
         if testing {
             let progress = readState(from: dataRoot.appendingPathComponent("strategy-test-progress"))
             if cancellingTest {
                 testItem.title = "Остановка теста…"
             } else {
-                testItem.title = progress.isEmpty ? "Остановить" : "Остановить — \(progress)"
+                testItem.title = progress.isEmpty ? "Остановить тест" : "Остановить тест — \(progress)"
             }
         } else {
             testItem.title = "Тест стратегий"
         }
-        testItem.isEnabled = testing ? !cancellingTest : editable && !waitingForNetwork
+        testItem.isEnabled = testing ? !cancellingTest : editable && !service.waiting
         monitorItem.title = monitoringVoice
             ? (cancellingMonitor ? "Сохранение диагностики…" : "Остановить диагностику голоса")
             : "Диагностика голоса Discord…"
-        monitorItem.isEnabled = monitoringVoice ? !cancellingMonitor : editable && !testing && !waitingForNetwork
+        monitorItem.isEnabled = monitoringVoice ? !cancellingMonitor : editable && !testing && !service.waiting
         markItem.isHidden = !monitoringVoice || cancellingMonitor
         markItem.title = "Отметить проблему со звуком" + (voiceMarks.isEmpty ? "" : " (\(voiceMarks.count))")
 
@@ -400,63 +426,46 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func checkNetworkStatus() {
-        guard !quitting, statusConnection == nil, Date() >= nextStatusCheck else { return }
-        nextStatusCheck = Date(timeIntervalSinceNow: 3)
+        guard service.permitsProbe, statusConnection == nil, Date() >= nextStatusCheck else { return }
+        nextStatusCheck = Date(timeIntervalSinceNow: menuOpen ? 1 : 3)
         let connection = NSXPCConnection(machServiceName: ServiceControl.name, options: .privileged)
         connection.remoteObjectInterface = NSXPCInterface(with: ZapretServiceControl.self)
         statusConnection = connection
 
-        let finish: (NetworkStatus?) -> Void = { [weak self, weak connection] result in
-            DispatchQueue.main.async {
+        let finish: (NetworkStatus) -> Void = { [weak self, weak connection] result in
+            RunLoop.main.perform(inModes: [.default, .eventTracking]) {
                 guard let self, let connection, self.statusConnection === connection else { return }
                 self.statusConnection = nil
                 connection.invalidate()
-                self.lastNetworkStatus = result
-                self.startStopItem.title = self.isRunning() ? "Остановить" : "Запустить"
-                let description: String
-                switch result {
-                case .active: description = "перехват активен"
-                case .stopped: description = "служба отвечает, движок остановлен"
-                case .incomplete: description = "перехват не готов"
-                case .waiting: description = "ожидание сети"
-                case .vpn: description = "пауза, активен VPN или занят туннель"
-                case .unknown: description = "служба отвечает, проверка не удалась"
-                case nil: description = "служба управления недоступна"
-                }
-                self.networkStatusItem.title = "Состояние — " + description
-                self.statusItem.button?.toolTip = self.networkStatusItem.title
+                self.refreshingOnOpen = false
+                self.service.receive(result)
+                self.nextStatusCheck = Date(timeIntervalSinceNow: self.menuOpen ? 0.8 : 3)
+                self.refreshMenu()
             }
         }
 
         connection.resume()
-        guard let proxy = connection.remoteObjectProxyWithErrorHandler({ _ in finish(nil) })
+        guard let proxy = connection.remoteObjectProxyWithErrorHandler({ _ in finish(.unavailable) })
                 as? ZapretServiceControl else {
-            finish(nil)
+            finish(.unavailable)
             return
         }
         proxy.networkStatus { finish(NetworkStatus(rawValue: $0) ?? .unknown) }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { finish(nil) }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 4) { finish(.unknown) }
     }
 
     private func updateStatusIcon() {
         guard let button = statusItem?.button else { return }
-        let icon = StatusIcon.image(for: lastNetworkStatus, appearance: button.effectiveAppearance)
+        let icon = StatusIcon.image(for: service.icon, appearance: button.effectiveAppearance)
         if button.image !== icon { button.image = icon }
     }
 
-    private var waitingForNetwork: Bool {
-        fileManager.fileExists(atPath: "/var/run/zapret-macos.waiting")
-    }
-
-    private func isRunning() -> Bool {
-        // A waiting or restarting job can be stopped even without an engine PID.
-        // Markers are only a fallback until the privileged status check replies.
-        switch lastNetworkStatus {
-        case .active, .incomplete, .waiting, .vpn: return true
-        case .stopped: return false
-        case .unknown, nil:
-            return waitingForNetwork || fileManager.fileExists(atPath: "/var/run/zapret-macos.engine.pid")
-        }
+    private func invalidateProbe() {
+        let previous = statusConnection
+        statusConnection = nil
+        previous?.invalidate()
+        refreshingOnOpen = false
+        nextStatusCheck = .distantPast
     }
 
     private func readState(from url: URL) -> String {
@@ -469,10 +478,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func toggleService() {
-        if isRunning() {
-            runPrivileged(.stop)
-        } else {
+        guard !updating, service.canStop, !refreshingOnOpen else { return }
+        if service.wantsStop || monitoringVoice {
+            requestShutdown(.stop)
+        } else if service.status == .stopped {
             runPrivileged(.start)
+        } else {
+            invalidateProbe()
+            refreshMenu()
         }
     }
 
@@ -549,7 +562,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func applyIfRunning() {
-        if isRunning() {
+        if service.running {
             runPrivileged(.restart)
         }
     }
@@ -583,7 +596,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func checkForUpdate() {
-        if checkingForUpdate || updating || busy || testing { return }
+        if checkingForUpdate || updating || busy || service.exiting { return }
         checkingForUpdate = true
         let url = URL(string: releaseURL.absoluteString + "?per_page=1")!
         var request = URLRequest(url: url, timeoutInterval: 12)
@@ -619,7 +632,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard !updating, !busy, !testing, let release = availableRelease else { return }
         updating = true
         refreshMenu()
-        let wasRunning = isRunning()
+        let wasRunning = service.running
         let connection = NSXPCConnection(machServiceName: ServiceControl.name, options: .privileged)
         connection.remoteObjectInterface = NSXPCInterface(with: ZapretServiceControl.self)
         connection.resume()
@@ -695,7 +708,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard let self else { return }
             self.monitoringVoice = failure == nil
             self.cancellingMonitor = failure == nil
-            self.busy = failure == nil
             try? self.fileManager.removeItem(at: cancel)
             self.refreshMenu()
             guard failure == nil else { return }
@@ -717,7 +729,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func finishVoiceReport(_ report: URL, error: Error?) {
         monitoringVoice = false
         cancellingMonitor = false
-        busy = false
+        if let pending = service.pendingShutdown {
+            _ = service.finish(success: true)
+            runPrivileged(pending)
+            return
+        }
         refreshMenu()
         if let error { showError("Не удалось сохранить сводку. " + error.localizedDescription) }
         if fileManager.fileExists(atPath: report.path) { NSWorkspace.shared.open(report) }
@@ -777,46 +793,88 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func quitApp() {
-        guard !busy, !testing, !updating else { return }
-        quitting = true
-        statusConnection?.invalidate()
-        statusConnection = nil
-        runPrivileged(.quit) { [weak self] failure in
-            if failure == nil {
-                NSApp.terminate(nil)
-            } else {
-                self?.quitting = false
-                self?.refreshMenu()
-            }
+        requestShutdown(.quit)
+    }
+
+    private func requestShutdown(_ command: ServiceOperation) {
+        guard !updating, service.canStop else { return }
+        guard busy else {
+            runPrivileged(command)
+            return
         }
+        // The helper serializes operations. Let the active command relinquish
+        // the service before stopping it, without opening reports or alerts.
+        service.enqueueShutdown(command)
+        invalidateProbe()
+        do {
+            if testing {
+                try writeState("stop", to: dataRoot.appendingPathComponent("strategy-test-cancel"))
+                cancellingTest = true
+            }
+            if monitoringVoice && !cancellingMonitor {
+                try writeState("stop", to: dataRoot.appendingPathComponent("voice-monitor-cancel"))
+                cancellingMonitor = true
+            }
+        } catch {
+            NSLog("Could not signal cancellation, waiting for operation to finish: %@", error.localizedDescription)
+        }
+        refreshMenu()
     }
 
     private func runPrivileged(_ operation: ServiceOperation, completion: ((String?) -> Void)? = nil) {
-        if busy { return }
-        busy = true
+        guard service.operation == nil, !service.exiting else { return }
+        invalidateProbe()
+        service.begin(operation)
         refreshMenu()
-        let finish: (String?) -> Void = { [weak self] failure in
-            guard let self, self.busy else { return }
-            self.busy = false
-            self.statusConnection?.invalidate()
-            self.statusConnection = nil
-            self.lastNetworkStatus = nil
-            self.nextStatusCheck = .distantPast
-            self.refreshMenu()
-            if let failure { self.showError(failure) }
-            completion?(failure)
-        }
         let connection = NSXPCConnection(machServiceName: ServiceControl.name, options: .privileged)
+        operationConnection = connection
         connection.remoteObjectInterface = NSXPCInterface(with: ZapretServiceControl.self)
+        let finish: (String?) -> Void = { [weak self, weak connection] failure in
+            RunLoop.main.perform(inModes: [.default, .eventTracking]) {
+                guard let self, let connection, self.operationConnection === connection else { return }
+                self.operationConnection = nil
+                connection.invalidate()
+                self.invalidateProbe()
+                let next = self.service.finish(success: failure == nil)
+                if self.service.exiting {
+                    // A status probe here would immediately relaunch the helper.
+                    self.timer?.invalidate()
+                    self.updateTimer?.invalidate()
+                    NSApp.terminate(nil)
+                    return
+                }
+                if let next {
+                    if self.testing {
+                        self.testing = false
+                        self.cancellingTest = false
+                        try? self.fileManager.removeItem(at: self.dataRoot.appendingPathComponent("strategy-test-cancel"))
+                    }
+                    if self.monitoringVoice {
+                        self.monitoringVoice = false
+                        self.cancellingMonitor = false
+                        try? self.fileManager.removeItem(at: self.dataRoot.appendingPathComponent("voice-monitor-cancel"))
+                    }
+                    self.runPrivileged(next)
+                    return
+                }
+                self.refreshMenu()
+                if let failure {
+                    if operation == .stop || operation == .quit {
+                        NSLog("ZapretMac shutdown failed: %@", failure)
+                    } else {
+                        self.showError(failure)
+                    }
+                }
+                completion?(failure)
+            }
+        }
         connection.resume()
         let proxy = connection.remoteObjectProxyWithErrorHandler { error in
-            connection.invalidate()
-            DispatchQueue.main.async { finish("Служба недоступна. Проверьте, что ZapretMac установлен через пакет .pkg.\n" + error.localizedDescription) }
+            finish("Служба недоступна. Проверьте, что ZapretMac установлен через пакет .pkg.\n" + error.localizedDescription)
         } as? ZapretServiceControl
-        guard let proxy else { connection.invalidate(); finish("Служба недоступна."); return }
+        guard let proxy else { finish("Служба недоступна."); return }
         proxy.perform(operation.rawValue) { status, output in
-            connection.invalidate()
-            DispatchQueue.main.async { finish(status == 0 ? nil : (output.isEmpty ? "Операция завершилась с ошибкой." : output)) }
+            finish(status == 0 ? nil : (output.isEmpty ? "Операция завершилась с ошибкой." : output))
         }
     }
 
