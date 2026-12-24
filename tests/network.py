@@ -75,7 +75,7 @@ wait_for_network
     assert output.count("paused") == 3 and output.count("available") == 1, output
 
     status = (payload / "status.sh").read_text().replace("/var/run/", temp + "/")
-    status = status.replace("/bin/launchctl", "mock_job").replace("/usr/bin/pgrep", "false")
+    status = status.replace("/sbin/pfctl", "false").replace("/bin/launchctl", "mock_job").replace("/usr/bin/pgrep", "false")
     status = 'mock_job() { echo "    pid = 1234"; }\n' + status
     for marker, code in (("1234 network", 12), ("1234 vpn", 13),
                          ("1233 vpn", 11), ("1234 invalid", 11)):

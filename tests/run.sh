@@ -19,6 +19,7 @@ clang -O2 -Wall -Wextra tests/voice-observer.c -lpcap -o build/macos/test-voice-
 build/macos/test-voice-observer
 python3 tests/packaging.py
 python3 tests/network.py
+python3 tests/shutdown.py
 python3 tests/network-watch.py
 python3 tests/voice-monitor.py
 python3 tests/reinject.py

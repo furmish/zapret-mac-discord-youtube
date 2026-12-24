@@ -11,6 +11,16 @@ engine_pids() {
     /usr/bin/pgrep -f '^/Library/Application Support/ZapretMac/bin/utunws( |$)'
 }
 
+# Catch orphaned workers after launchd has already removed the job. Restrict
+# the watcher match to the installed path and our own runtime arguments.
+worker_pids() {
+    /usr/bin/pgrep -f '^/Library/Application Support/ZapretMac/bin/(utunws( |$)|network-watch [0-9]+ [0-9]+ /var/run/zapret-macos[.]uploads( |$))'
+}
+
+if [ "${1:-}" = --worker-pids ]; then
+    worker_pids
+    exit $?
+fi
 if [ "${1:-}" = --engine-pids ]; then
     engine_pids
     exit $?
@@ -31,7 +41,8 @@ if [ "${1:-}" = --pf-only ]; then
     exit $?
 fi
 if ! job=$(/bin/launchctl print "$JOB" 2>/dev/null); then
-    if engine_pids >/dev/null 2>&1; then exit 11; fi
+    if worker_pids >/dev/null 2>&1; then exit 11; fi
+    if /sbin/pfctl -a "$ANCHOR" -sr 2>/dev/null | /usr/bin/grep -q 'route-to .*utun50'; then exit 11; fi
     exit 10
 fi
 supervisor=$(printf '%s\n' "$job" | /usr/bin/awk '$1=="pid" && $2=="=" {print $3; exit}')
@@ -47,3 +58,5 @@ engine_pids | /usr/bin/grep -qx "$pid" || exit 11
 [ "$(/bin/cat "$READY_FILE" 2>/dev/null)" = "$pid" ] || exit 11
 /sbin/ifconfig utun50 2>/dev/null | /usr/bin/grep -q 'inet 10[.]77[.]0[.]1 --> 10[.]77[.]0[.]2' || exit 11
 pf_ready || exit 11
+# A network change can revoke readiness during the PF queries.
+[ "$(/bin/cat "$READY_FILE" 2>/dev/null)" = "$pid" ] && kill -0 "$pid" 2>/dev/null || exit 11
