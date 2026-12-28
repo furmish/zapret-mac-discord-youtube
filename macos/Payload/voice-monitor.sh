@@ -123,6 +123,6 @@ finish_capture
     printf '\nСтатистика захвата:\n'
     /bin/cat "$TMP/capture-errors"
     printf '\nПоследние события сетевой службы:\n'
-    /usr/bin/grep -E 'run[.]sh\[|BPF reinject rejected' "$RUNTIME/engine.log" 2>/dev/null | /usr/bin/tail -100 || true
+    /usr/bin/grep -E 'run[.]sh\[|BPF reinject rejected|Engine metrics:' "$RUNTIME/engine.log" 2>/dev/null | /usr/bin/tail -100 || true
     printf '\nДата окончания: '; /bin/date '+%Y-%m-%d %H:%M:%S %z'
 } | /usr/bin/sudo -u "#$TEST_UID" /usr/bin/tee "$REPORT" >/dev/null || exit 1

@@ -36,6 +36,8 @@ def rejection(error, fatal=False):
                 tun.send(udp_packet(b'second'))
                 link.settimeout(3)
                 assert link.recv(65535)[28:] == b'second'
+                log.seek(0)
+                assert b'bpf_errors=1 enobufs=' + (b'1' if error == errno.ENOBUFS else b'0') in log.read()
                 assert proc.poll() is None, 'A packet rejection stopped the engine'
         except Exception:
             log.seek(0)

@@ -626,14 +626,33 @@ ex:
 #include "macos_utun.h"
 #include "macsend.h"
 
+// Single packet loop. Sample one packet per 64, without recording endpoints.
+static struct {
+    uint64_t packets, bytes, udp, dropped, modified, rejected, no_buffers;
+    uint64_t full_batches, samples, sample_ns, peak_ns, next_log;
+} metrics;
+
+static void report_metrics(void)
+{
+    uint64_t now = boottime_ms();
+    if (now < metrics.next_log) return;
+    metrics.next_log = now + 30000;
+    DLOG_ERR("Engine metrics: packets=%llu bytes=%llu udp=%llu drop=%llu modified=%llu "
+             "bpf_errors=%llu enobufs=%llu full_batches=%llu samples=%llu avg_ns=%llu peak_ns=%llu\n",
+             metrics.packets, metrics.bytes, metrics.udp, metrics.dropped, metrics.modified,
+             metrics.rejected, metrics.no_buffers, metrics.full_batches, metrics.samples,
+             metrics.samples ? metrics.sample_ns / metrics.samples : 0, metrics.peak_ns);
+}
+
 // A single rejected packet must not tear down every active connection.
 // A detached or invalid BPF descriptor, however, requires rebuilding the link.
 static bool macos_reinject(sa_family_t family, void *packet, size_t length, bool reserved)
 {
-    static uint64_t rejected = 0;
+
     if (reserved ? macsend_reserved(family, packet, length) : macsend_packet(family, packet, length)) return true;
     int error = errno;
-    rejected++;
+    if (error == ENOBUFS) metrics.no_buffers++;
+    uint64_t rejected = ++metrics.rejected;
     if (rejected == 1 || !(rejected & (rejected - 1)))
         DLOG_ERR("BPF reinject rejected %llu packet(s); last length=%zu: %s\n",
                  (unsigned long long)rejected, length, strerror(error));
@@ -870,6 +889,11 @@ static int dvt_main(void)
                     uint8_t *packet = (uint8_t *)(frame + 4);
                     int family = ntohl(frame[3]);
                     if (family != AF_INET && family != AF_INET6) continue;
+                    metrics.packets++;
+                    metrics.bytes += len;
+                    if (batch == 63) metrics.full_batches++;
+                    size_t proto_offset = family == AF_INET ? 9 : 6;
+                    if (len > proto_offset && packet[proto_offset] == IPPROTO_UDP) metrics.udp++;
                     if (len > RECONSTRUCT_MAX_SIZE)
                     {
                         // A maximum-size IPv6 packet is larger than the buffers
@@ -879,11 +903,24 @@ static int dvt_main(void)
                         if (!macos_reinject(family, packet, len, true)) goto exiterr;
                         continue;
                     }
+                    bool sample = (metrics.packets & 63) == 1;
+                    uint64_t start = sample ? clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) : 0;
                     uint32_t mark = 0;
                     uint8_t verdict = processPacketData(&mark, name, physical, packet, len, buf, &modlen) & VERDICT_MASK;
-                    if (verdict == VERDICT_DROP) continue;
-                    if (!macos_reinject(family, verdict == VERDICT_PASS ? packet : buf, verdict == VERDICT_PASS ? len : modlen, verdict == VERDICT_PASS))
-                        goto exiterr;
+                    if (verdict == VERDICT_DROP) metrics.dropped++;
+                    else {
+                        bool pass = verdict == VERDICT_PASS;
+                        if (!pass) metrics.modified++;
+                        if (!macos_reinject(family, pass ? packet : buf, pass ? len : modlen, pass))
+                            goto exiterr;
+                    }
+                    if (sample) {
+                        uint64_t elapsed = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) - start;
+                        metrics.samples++;
+                        metrics.sample_ns += elapsed;
+                        if (elapsed > metrics.peak_ns) metrics.peak_ns = elapsed;
+                        report_metrics();
+                    }
                 }
 #else
 				socklen = sizeof(sa_from);

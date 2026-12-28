@@ -25,7 +25,7 @@ struct MenuStateTests {
             precondition(!menu.exiting && menu.permitsProbe)
             precondition(menu.shutdownFailed == (op == .stop || op == .quit))
         }
-        for previous in [ServiceOperation.start, .restart, .test, .monitor] {
+        for previous in [ServiceOperation.start, .restart, .test, .quickTest, .monitor] {
             for next in [ServiceOperation.stop, .quit] {
                 for success in [true, false] {
                     var state = ServiceMenuState()
