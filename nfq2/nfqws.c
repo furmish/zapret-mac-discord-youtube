@@ -628,10 +628,10 @@ ex:
 
 // A single rejected packet must not tear down every active connection.
 // A detached or invalid BPF descriptor, however, requires rebuilding the link.
-static bool macos_reinject(sa_family_t family, const void *packet, size_t length)
+static bool macos_reinject(sa_family_t family, void *packet, size_t length, bool reserved)
 {
     static uint64_t rejected = 0;
-    if (macsend_packet(family, packet, length)) return true;
+    if (reserved ? macsend_reserved(family, packet, length) : macsend_packet(family, packet, length)) return true;
     int error = errno;
     rejected++;
     if (rejected == 1 || !(rejected & (rejected - 1)))
@@ -856,8 +856,9 @@ static int dvt_main(void)
                 {
                     // 4-byte address family header plus a maximum-size IPv6
                     // packet (40-byte header + 65535 payload).
-                    uint32_t frame[1 + ((65575+3)/4)];
-                    rd = read(fd[i], frame, sizeof(frame));
+                    // Reserve space for Ethernet while keeping IP aligned.
+                    uint32_t frame[4 + ((65575+3)/4)];
+                    rd = read(fd[i], frame + 3, sizeof(frame) - 3 * sizeof(*frame));
                     if (rd < 0)
                     {
                         if (errno == EINTR) continue;
@@ -866,8 +867,8 @@ static int dvt_main(void)
                     }
                     if (rd <= 4) break;
                     size_t len = rd - 4, modlen = sizeof(buf);
-                    const uint8_t *packet = (const uint8_t *)(frame + 1);
-                    int family = ntohl(frame[0]);
+                    uint8_t *packet = (uint8_t *)(frame + 4);
+                    int family = ntohl(frame[3]);
                     if (family != AF_INET && family != AF_INET6) continue;
                     if (len > RECONSTRUCT_MAX_SIZE)
                     {
@@ -875,13 +876,13 @@ static int dvt_main(void)
                         // used to reassemble and modify packets. Pass it through
                         // untouched rather than exiting the engine on a packet
                         // it never needs to desync.
-                        if (!macos_reinject(family, packet, len)) goto exiterr;
+                        if (!macos_reinject(family, packet, len, true)) goto exiterr;
                         continue;
                     }
                     uint32_t mark = 0;
                     uint8_t verdict = processPacketData(&mark, name, physical, packet, len, buf, &modlen) & VERDICT_MASK;
                     if (verdict == VERDICT_DROP) continue;
-                    if (!macos_reinject(family, verdict == VERDICT_PASS ? packet : buf, verdict == VERDICT_PASS ? len : modlen))
+                    if (!macos_reinject(family, verdict == VERDICT_PASS ? packet : buf, verdict == VERDICT_PASS ? len : modlen, verdict == VERDICT_PASS))
                         goto exiterr;
                 }
 #else

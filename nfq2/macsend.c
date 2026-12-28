@@ -146,7 +146,7 @@ void macsend_cleanup(void)
 	bpf_fd = -1;
 }
 
-bool macsend_packet(sa_family_t family, const void *packet, size_t length)
+static bool send_frame(sa_family_t family, const void *packet, size_t length, uint8_t *frame)
 {
 	if (bpf_fd < 0 || !packet || !length)
 	{
@@ -167,12 +167,15 @@ bool macsend_packet(sa_family_t family, const void *packet, size_t length)
 	// Static rather than automatic: a 64K frame would be most of the 512K
 	// stack of a non-main thread. Every caller runs on the single packet
 	// processing path, so one shared buffer is enough.
-	static uint8_t frame[ETHER_HDR_LEN + 65575];
+	static uint32_t storage[(16 + 65575 + 3) / 4];
+	if (!frame) {
+		frame = (uint8_t *)storage + 16 - ETHER_HDR_LEN;
+		memcpy(frame + ETHER_HDR_LEN, packet, length);
+	}
 	struct ether_header *ethernet = (struct ether_header *)frame;
 	memcpy(ethernet->ether_dhost, family == AF_INET6 ? gateway6_mac : gateway4_mac, ETHER_ADDR_LEN);
 	memcpy(ethernet->ether_shost, source_mac, ETHER_ADDR_LEN);
 	ethernet->ether_type = htons(family == AF_INET6 ? ETHERTYPE_IPV6 : ETHERTYPE_IP);
-	memcpy(frame + ETHER_HDR_LEN, packet, length);
 	if (family == AF_INET)
 	{
 		struct ip *ip = (struct ip *)(frame + ETHER_HDR_LEN);
@@ -186,6 +189,16 @@ bool macsend_packet(sa_family_t family, const void *packet, size_t length)
 	if (written == (ssize_t)frame_length) return true;
 	if (written >= 0) errno = EIO;
 	return false;
+}
+
+bool macsend_packet(sa_family_t family, const void *packet, size_t length)
+{
+	return send_frame(family, packet, length, NULL);
+}
+
+bool macsend_reserved(sa_family_t family, void *packet, size_t length)
+{
+	return send_frame(family, packet, length, packet ? (uint8_t *)packet - ETHER_HDR_LEN : NULL);
 }
 
 #endif

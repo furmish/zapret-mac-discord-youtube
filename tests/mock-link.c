@@ -25,3 +25,8 @@ bool macsend_packet(sa_family_t f, const void *p, size_t l)
     }
     return write(atoi(getenv("TEST_LINK")), p, l) == (ssize_t)l;
 }
+
+bool macsend_reserved(sa_family_t f, void *p, size_t l)
+{
+    return macsend_packet(f, p, l);
+}
