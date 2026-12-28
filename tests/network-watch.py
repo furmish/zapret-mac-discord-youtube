@@ -17,9 +17,9 @@ def expect(proc, event):
             line = proc.stdout.readline()
             assert line, proc.poll()
             if line.startswith(b'tick '):
-                kind, timestamp, tcp, udp = line.split()
+                kind, timestamp, udp = line.split()
                 assert abs(int(timestamp) - time.time()) < 4
-                if (tcp, udp) == event:
+                if udp == event:
                     return
             elif line.strip() == event:
                 return
@@ -29,23 +29,17 @@ with tempfile.TemporaryDirectory() as tmp:
     base = Path(tmp)
     (base / 'bin').mkdir()
     (base / 'bin/network-watch').symlink_to(watch)
-    hints = base / 'hints'
     voice = base / 'voice'
-    hints.touch()
     voice.touch()
     with subprocess.Popen(['/bin/sleep', '10']) as engine:
-        with subprocess.Popen([watch, str(os.getpid()), str(engine.pid), hints, voice],
+        with subprocess.Popen([watch, str(os.getpid()), str(engine.pid), voice],
                               stdout=subprocess.PIPE, bufsize=0) as proc:
             try:
                 expect(proc, b'check')
-                hints.write_bytes(b'1')
-                expect(proc, (b'1', b'0'))
                 voice.write_bytes(b'1')
-                expect(proc, (b'1', b'1'))
-                os.utime(hints, (1, 1))
-                expect(proc, (b'0', b'1'))
+                expect(proc, b'1')
                 os.utime(voice, (1, 1))
-                expect(proc, (b'0', b'0'))
+                expect(proc, b'0')
                 engine.terminate()
                 # Exit must interrupt the watcher before its 12 s fallback.
                 assert proc.wait(timeout=2) == 0
@@ -59,7 +53,6 @@ with tempfile.TemporaryDirectory() as tmp:
     . "$1"
     BASE=$2
     EVENT_FILE="$2/events"
-    UPLOAD_FILE="$2/hints"
     VOICE_FILE="$2/voice"
     WATCHDOG_PID=
     trap 'stop_watch' EXIT
@@ -85,25 +78,21 @@ with tempfile.TemporaryDirectory() as tmp:
                 raise AssertionError("watcher survived supervisor cleanup")
         finally:
             proc.kill()
-print('Native upload notifications, engine exit and stop while waiting passed')
+print('Native voice notifications, engine exit and stop while waiting passed')
 
 # Exercise the real event dispatcher with counted socket scans.
 body = (network.parent / 'run.sh').read_text()
 dispatcher = body[body.index('refresh_tick()'):body.index('release_pf_token()')]
 subprocess.run(['/bin/sh', '-c', 'set -eu\n' + dispatcher + '''
-UPLOAD_RULES= VOICE_RULES= VOICE_PEERS= scans=
-refresh_uploads() { scans="${scans}T"; test "$2" = 12; }
+VOICE_RULES= VOICE_PEERS= scans=
 refresh_voice() { scans="${scans}U"; test "$2" = 12; }
-refresh_tick 12 0 0
+refresh_tick 12 0
 test -z "$scans"
-refresh_tick 12 1 0
-test -z "$scans"
-refresh_tick 12 1 1
+refresh_tick 12 1
 test "$scans" = U
 VOICE_PEERS=pending
-refresh_tick 12 0 0
+refresh_tick 12 0
 test "$scans" = UU
-UPLOAD_RULES=active
-refresh_tick 12 0 1
+refresh_tick 12 1
 test "$scans" = UUU
 '''], check=True)

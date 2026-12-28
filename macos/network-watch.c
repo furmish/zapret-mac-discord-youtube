@@ -55,9 +55,9 @@ static void watchExit(pid_t pid)
 
 int main(int argc, char **argv)
 {
-    if (argc != 5 && argc != 7) return 2;
+    if (argc != 4 && argc != 6) return 2;
     pid_t parent = atoi(argv[1]), engine = atoi(argv[2]);
-    const char *hints = argv[3], *voice = argv[4];
+    const char *voice = argv[3];
     if (parent <= 1 || getppid() != parent || engine < 0) return 2;
     watchExit(parent);
     if (engine) watchExit(engine);
@@ -92,17 +92,14 @@ int main(int argc, char **argv)
             emit("check");
         }
         if (engine) {
-            if (argc == 7) poll_voice(argv[5], argv[6]);
-            // One snapshot per timer tick even if both rings changed.
+            if (argc == 6) poll_voice(argv[4], argv[5]);
             struct stat st;
             time_t now = time(NULL);
-            bool uploads = stat(hints, &st) == 0 && st.st_size > 0;
-            bool tcp = uploads && difftime(now, st.st_mtime) <= 8;
             bool calls = stat(voice, &st) == 0 && st.st_size > 0;
             bool udp = calls && difftime(now, st.st_mtime) <= 8;
-            if (uploads || calls) {
+            if (calls) {
                 char event[64];
-                snprintf(event, sizeof(event), "tick %lld %d %d", (long long)now, tcp, udp);
+                snprintf(event, sizeof(event), "tick %lld %d", (long long)now, udp);
                 emit(event);
             }
         }

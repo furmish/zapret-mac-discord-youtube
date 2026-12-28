@@ -72,9 +72,7 @@ typedef struct
 	bool b_cutoff;				// mark for deletion
 	bool b_lua_in_cutoff,b_lua_out_cutoff;
 #ifdef __APPLE__
-	uint64_t upload_retry_ms;
 	uint64_t voice_direct_ms;
-	bool window_profile_seen;
 #endif
 
 	t_l7proto l7proto;

@@ -14,7 +14,7 @@ engine_pids() {
 # Catch orphaned workers after launchd has already removed the job. Restrict
 # the watcher match to the installed path and our own runtime arguments.
 worker_pids() {
-    /usr/bin/pgrep -f '^/Library/Application Support/ZapretMac/bin/(utunws( |$)|network-watch [0-9]+ [0-9]+ /var/run/zapret-macos[.]uploads( |$))'
+    /usr/bin/pgrep -f '^/Library/Application Support/ZapretMac/bin/(utunws( |$)|network-watch [0-9]+ [0-9]+ /var/run/zapret-macos[.](uploads|voice)( |$))'
 }
 
 if [ "${1:-}" = --worker-pids ]; then

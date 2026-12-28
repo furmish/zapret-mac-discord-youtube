@@ -124,7 +124,7 @@ check_voice_anchor() {
 # Stale rings still need a tick to retire active sockets. Once the last
 # socket closes this path uses shell builtins only.
 refresh_tick() {
-    if [ "$3" = 1 ] || [ -n "$VOICE_PEERS" ] || [ -n "$VOICE_RULES" ]; then refresh_voice tick "$1"; fi
+    if [ "$2" = 1 ] || [ -n "$VOICE_PEERS" ] || [ -n "$VOICE_RULES" ]; then refresh_voice tick "$1"; fi
     VOICE_SAMPLES=
 }
 
@@ -367,10 +367,10 @@ while IFS= read -r event <&5; do
         sample\ *|voice-unavailable) VOICE_SAMPLES="$VOICE_SAMPLES$event
 " ;;
         tick\ *)
-            read -r kind epoch tcp udp <<EOF
+            read -r kind epoch udp <<EOF
 $event
 EOF
-            refresh_tick "$epoch" "$tcp" "$udp" ;;
+            refresh_tick "$epoch" "$udp" ;;
         network|check|wake)
             if ! same_network "$event"; then
                 /bin/rm -f "$READY_FILE"
