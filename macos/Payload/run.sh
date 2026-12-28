@@ -199,6 +199,18 @@ if [ -n "$GATEWAY6" ]; then
 fi
 
 STRATEGY=$(/usr/bin/tr -d '[:space:]' <"$DATA_ROOT/selected-strategy" 2>/dev/null || true)
+TEST_OVERLAP=0
+if [ -s /var/run/zapret-macos.test ] && read -r owner candidate variant </var/run/zapret-macos.test; then
+    case "$owner" in
+        ''|*[!0-9]*) ;;
+        *)
+            case "$(/bin/ps -ww -p "$owner" -o command= 2>/dev/null || true)" in
+                "/bin/sh /Library/ZapretMac/ZapretMac.app/Contents/Resources/Payload/test-strategies.sh "*)
+                    STRATEGY=$candidate
+                    if [ "$variant" = overlap ]; then TEST_OVERLAP=1; fi ;;
+            esac ;;
+    esac
+fi
 if ! printf '%s\n' "$STRATEGY" | /usr/bin/grep -Eq '^general(-[a-z0-9]+)*$' || [ ! -f "$BASE/strategies/$STRATEGY.conf.in" ]; then
     STRATEGY=general-simple-fake
 fi
@@ -242,6 +254,7 @@ if [ "$GAME_MODE" = udp ] || [ "$GAME_MODE" = all ]; then
         log_warning 'game-ports-udp is invalid; disabling UDP Game Filter'
     fi
 fi
+if [ "$TEST_OVERLAP" = 1 ]; then GAME_TCP=12; GAME_UDP=1024-65535; fi
 VOICE_DIRECT=$(/usr/bin/tr -d '[:space:]' 2>/dev/null <"$DATA_ROOT/voice-direct" || true)
 case "$VOICE_DIRECT" in enabled) ;; *) VOICE_DIRECT=disabled ;; esac
 /bin/sh "$BASE/render-profile.sh" "$BASE" "$RUNTIME_LISTS" "$IPSET" "$STRATEGY" "$WS_MODE" "$GAME_TCP" "$GAME_UDP" > /var/run/zapret-macos.conf

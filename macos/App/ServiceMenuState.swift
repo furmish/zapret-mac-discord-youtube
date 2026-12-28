@@ -10,7 +10,7 @@ struct ServiceMenuState {
     var transition: ServiceOperation? {
         if let pendingShutdown { return pendingShutdown }
         switch operation {
-        case .test, .monitor: return nil
+        case .test, .quickTest, .monitor: return nil
         default: return operation
         }
     }

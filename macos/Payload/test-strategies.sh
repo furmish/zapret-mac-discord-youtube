@@ -15,11 +15,12 @@ INSTALLED=0
 CANCELLED=0
 VOICE_AUDIT_IP='66.22.176.254'
 VOICE_AUDIT_PORT='50000'
-VOICE_AUDIT_PORTS='1024-65535'
+TEST_MODE=${5:-full}
+case "$TEST_MODE" in quick|full) ;; *) exit 1 ;; esac
+OVERRIDE=/var/run/zapret-macos.test
 VOICE_AUDIT_DISABLED=0
 VOICE_AUDIT_REASON=''
 PHYS_IFACE=''
-GAME_FILTER_DIRTY=0
 TAB=$(printf '\t')
 
 case "$DATA_ROOT" in
@@ -44,20 +45,8 @@ append_report() {
     run_user /usr/bin/tee -a "$REPORT" >/dev/null
 }
 
-ORIGINAL_STRATEGY=$(run_user /bin/cat "$DATA_ROOT/selected-strategy" 2>/dev/null | /usr/bin/tr -d '[:space:]' || true)
 ORIGINAL_IPSET=$(run_user /bin/cat "$DATA_ROOT/ipset-mode" 2>/dev/null | /usr/bin/tr -d '[:space:]' || true)
-ORIGINAL_GAME_FILTER_PRESENT=0
-ORIGINAL_GAME_FILTER=''
-if [ -f "$DATA_ROOT/game-filter" ]; then
-    ORIGINAL_GAME_FILTER_PRESENT=1
-    ORIGINAL_GAME_FILTER=$(run_user /bin/cat "$DATA_ROOT/game-filter" 2>/dev/null || true)
-fi
-ORIGINAL_GAME_UDP_PRESENT=0
-ORIGINAL_GAME_UDP=''
-if [ -f "$DATA_ROOT/game-ports-udp" ]; then
-    ORIGINAL_GAME_UDP_PRESENT=1
-    ORIGINAL_GAME_UDP=$(run_user /bin/cat "$DATA_ROOT/game-ports-udp" 2>/dev/null || true)
-fi
+ORIGINAL_GAME_FILTER=$(run_user /bin/cat "$DATA_ROOT/game-filter" 2>/dev/null || true)
 . "$SOURCE/network.sh"
 if ! read_route || ! read_link "$route_iface"; then
     echo 'Для теста стратегий подключитесь к сети без VPN.' >&2
@@ -68,25 +57,16 @@ TMP=$(/usr/bin/mktemp -d /tmp/zapret-strategy-test.XXXXXX) || exit 1
 
 if /bin/launchctl print system/io.github.furmish.zapretmac >/dev/null 2>&1; then ORIGINAL_RUNNING=1; fi
 
-restore_game_filter() {
-    if [ "$ORIGINAL_GAME_FILTER_PRESENT" -eq 1 ]; then
-        printf '%s\n' "$ORIGINAL_GAME_FILTER" | write_user_file "$DATA_ROOT/game-filter" || true
-    else
-        run_user /bin/rm -f "$DATA_ROOT/game-filter" || true
-    fi
-    if [ "$ORIGINAL_GAME_UDP_PRESENT" -eq 1 ]; then
-        printf '%s\n' "$ORIGINAL_GAME_UDP" | write_user_file "$DATA_ROOT/game-ports-udp" || true
-    else
-        run_user /bin/rm -f "$DATA_ROOT/game-ports-udp" || true
-    fi
-    GAME_FILTER_DIRTY=0
+# Only the root-owned transient file changes. Never overwrite user settings.
+set_override() {
+    (umask 077; printf '%s %s %s\n' "$$" "$1" "$2" >"$OVERRIDE.tmp") &&
+        /bin/mv -f "$OVERRIDE.tmp" "$OVERRIDE"
 }
 
 restore() {
     trap - EXIT INT TERM HUP
     set_progress 'Восстановление настроек'
-    printf '%s\n' "$ORIGINAL_STRATEGY" | write_user_file "$DATA_ROOT/selected-strategy"
-    restore_game_filter
+    /bin/rm -f "$OVERRIDE" "$OVERRIDE.tmp"
     # Stop/Quit requests should not start a fresh engine during teardown.
     if [ -f "$CANCEL" ] && [ "$(run_user /usr/bin/head -c 4 "$CANCEL" 2>/dev/null)" = stop ]; then
         ORIGINAL_RUNNING=0
@@ -104,7 +84,8 @@ restore() {
     /bin/rm -rf "$TMP"
 }
 
-trap restore EXIT INT TERM HUP
+trap restore EXIT
+trap 'exit 1' INT TERM HUP
 
 set_progress() {
     printf '%s\n' "$1" | write_user_file "$PROGRESS"
@@ -414,9 +395,8 @@ start_engine() {
 }
 
 start_strategy() {
-    STRATEGY=$1
     OLD_PID=$(/usr/bin/pgrep -x utunws 2>/dev/null | /usr/bin/head -1)
-    printf '%s\n' "$STRATEGY" | write_user_file "$DATA_ROOT/selected-strategy" || return 1
+    set_override "$1" normal || return 1
     start_engine "$OLD_PID"
 }
 
@@ -449,7 +429,7 @@ EOF
             VOICE_RESULT='OK'
             VOICE_FLAG=0
             VOICE_DETAIL=$VOICE_AUDIT_DETAIL
-            if [ "$VOICE_GF_OVERLAP" -eq 0 ] && [ "$ORIGINAL_IPSET" != none ]; then
+            if [ "$TEST_MODE" = full ] && [ "$VOICE_GF_OVERLAP" -eq 0 ] && [ "${ORIGINAL_IPSET:-none}" != none ]; then
                 # The normal audit overlaps HTTP/TLS. Changing Game Filter
                 # or restarting the engine must wait for every domain probe.
                 wait
@@ -457,17 +437,12 @@ EOF
                 # Force Game Filter UDP to overlap the voice ports. run.sh
                 # renders the profile only on restart, so the engine has to
                 # be restarted before the second audit.
-                if ! printf 'udp\n' | write_user_file "$DATA_ROOT/game-filter" ||
-                   ! printf '%s\n' "$VOICE_AUDIT_PORTS" | write_user_file "$DATA_ROOT/game-ports-udp"; then
-                    restore_game_filter
-                    VOICE_AUDIT_DISABLED=1
-                    VOICE_AUDIT_REASON='не удалось изменить настройки Game Filter для аудита'
+                if ! set_override "$STRATEGY_ID" overlap; then
                     VOICE_RESULT='n/a'
                     VOICE_FLAG=1
-                    VOICE_DETAIL="$VOICE_DETAIL; $VOICE_AUDIT_REASON"
+                    VOICE_DETAIL='Не удалось подготовить тест Game Filter'
                     return 0
                 fi
-                GAME_FILTER_DIRTY=1
                 set_progress "Стратегия $STRATEGY_NUMBER/$STRATEGY_TOTAL: $STRATEGY_NAME (голос + Game Filter UDP)"
                 if restart_engine; then
                     audit_voice_once "$RESULT_DIR/voice-gf" "$IPDISC_FAKES" "$STUN_FAKES"
@@ -487,14 +462,12 @@ EOF
                             ;;
                     esac
                 elif cancel_requested; then
-                    restore_game_filter
                     return 0
                 else
                     VOICE_RESULT='FAIL'
                     VOICE_FLAG=2
                     VOICE_DETAIL='Game Filter UDP: не удалось перезапустить движок'
                 fi
-                restore_game_filter
             fi
             ;;
         fail)
@@ -521,7 +494,6 @@ redirector.googlevideo.com
 www.gstatic.com'
 
 write_user_file "$REPORT" </dev/null || exit 1
-run_user /bin/rm -f "$RANKING" 2>/dev/null || true
 set_progress 'Подготовка'
 "$SOURCE/stop.sh" >/dev/null 2>&1 || true
 INDEX=0
@@ -545,6 +517,7 @@ if run_user /usr/bin/curl --tls-max 1.3 --version >/dev/null 2>&1; then TLS13=1;
 {
     /bin/date '+%Y-%m-%d %H:%M:%S %z'
     if [ "$TLS13" -eq 1 ]; then printf 'TLS1.3: проверяется для каждой стратегии\n'; else printf 'TLS1.3: параметр недоступен в curl\n'; fi
+    if [ "$TEST_MODE" = quick ]; then printf 'Быстрый поиск по текущим настройкам\n'; fi
     printf 'IPSet: %s\n' "${ORIGINAL_IPSET:-none}"
 } | append_report
 
@@ -564,21 +537,37 @@ done >"$TMP/targets" <<EOF
 $TARGETS
 EOF
 
+TARGET_COUNT=$INDEX
+BEST_PRIORITY=-1
 BEST_SCORE=-1
 BEST_TLS=-1
 BEST_NAMES=''
 STRATEGY_NUMBER=0
 STRATEGY_TOTAL=$(/usr/bin/wc -l <"$SOURCE/strategies.tsv" | /usr/bin/tr -d ' ')
-MAX_TOTAL=$((AVAILABLE_COUNT * (3 + TLS13)))
+MAX_TOTAL=$((AVAILABLE_COUNT * (2 + TLS13)))
 VOICE_GF_OVERLAP=0
 if game_filter_udp_covers_voice; then VOICE_GF_OVERLAP=1; fi
 if [ "$AVAILABLE_COUNT" -eq 0 ]; then
-    printf 'Нет доступных IP\n' | append_report
+    printf 'Нет доступных IP\nЛучшая: не определена\n' | append_report
+    exit 0
 fi
+# Only trusted strategy IDs from the bundled catalogue may be run.
+if [ "$TEST_MODE" = quick ]; then
+    run_user /usr/bin/head -n 5 "$RANKING" >"$TMP/leaders" 2>/dev/null || :
+else
+    : >"$TMP/leaders"
+fi
+/usr/bin/awk -F "$TAB" '
+    FILENAME == ARGV[1] { leaders[++n]=$1; next }
+    { rows[++count]=$0; by_id[$1]=$0 }
+    END {
+        for (i=1;i<=n;i++) if (leaders[i] in by_id && !seen[by_id[leaders[i]]]++) print by_id[leaders[i]]
+        for (i=1;i<=count;i++) if (!seen[rows[i]]++) print rows[i]
+    }' "$TMP/leaders" "$SOURCE/strategies.tsv" >"$TMP/order" || exit 1
+PING_STARTED=0
 while IFS="$TAB" read -r STRATEGY_ID STRATEGY_NAME; do
     [ -n "$STRATEGY_ID" ] || continue
     if cancel_requested; then CANCELLED=1; break; fi
-    if [ "$GAME_FILTER_DIRTY" -eq 1 ]; then restore_game_filter; fi
     STRATEGY_NUMBER=$((STRATEGY_NUMBER + 1))
     set_progress "Стратегия $STRATEGY_NUMBER/$STRATEGY_TOTAL: $STRATEGY_NAME"
     RESULT_DIR="$TMP/results-$STRATEGY_NUMBER"
@@ -590,15 +579,17 @@ while IFS="$TAB" read -r STRATEGY_ID STRATEGY_NAME; do
     fi
     while IFS="$TAB" read -r INDEX HOST IP; do
         [ "$IP" != - ] || continue
-        ping_test "$IP" "$RESULT_DIR/$INDEX-ping" &
+        if [ "$PING_STARTED" = 0 ]; then ping_test "$IP" "$TMP/$INDEX-ping" & fi
         curl_test http "$HOST" "$IP" "$RESULT_DIR/$INDEX-http" &
         curl_test tls12 "$HOST" "$IP" "$RESULT_DIR/$INDEX-tls12" &
         if [ "$TLS13" -eq 1 ]; then tls13_test "$HOST" "$IP" "$RESULT_DIR/$INDEX-tls13" & fi
     done <"$TMP/targets"
+    PING_STARTED=1
     # The voice audit only captures UDP to its own destination and port.
     if ! cancel_requested; then voice_audit_for_strategy "$RESULT_DIR"; fi
     wait
     if cancel_requested; then CANCELLED=1; break; fi
+    HTTPS_OK=0
     SCORE=0
     TLS_SCORE=0
     TOTAL=0
@@ -611,7 +602,7 @@ while IFS="$TAB" read -r STRATEGY_ID STRATEGY_NAME; do
             printf '%-30s %-8s %-6s %-6s %-7s %s\n' "$HOST" 'NO DNS' - - - -
             continue
         fi
-        IFS="$TAB" read -r PING _rest <"$RESULT_DIR/$INDEX-ping" || PING=FAIL
+        IFS="$TAB" read -r PING _rest <"$TMP/$INDEX-ping" || PING=FAIL
         IFS="$TAB" read -r HTTP _rest <"$RESULT_DIR/$INDEX-http" || HTTP=FAIL
         IFS="$TAB" read -r TLS12_RESULT _rest <"$RESULT_DIR/$INDEX-tls12" || TLS12_RESULT=FAIL
         TLS13_RESULT='-'
@@ -619,10 +610,10 @@ while IFS="$TAB" read -r STRATEGY_ID STRATEGY_NAME; do
             IFS="$TAB" read -r TLS13_RESULT _rest <"$RESULT_DIR/$INDEX-tls13" || TLS13_RESULT=FAIL
         fi
         HTTPS=FAIL
-        if [ "$TLS12_RESULT" = OK ] || [ "$TLS13_RESULT" = OK ]; then HTTPS=OK; fi
+        if [ "$TLS12_RESULT" = OK ] || [ "$TLS13_RESULT" = OK ]; then HTTPS=OK; HTTPS_OK=$((HTTPS_OK + 1)); fi
         printf '%-30s %-8s %-6s %-6s %-7s %s\n' "$HOST" "$HTTPS" "$PING" "$HTTP" "$TLS12_RESULT" "$TLS13_RESULT"
-        TOTAL=$((TOTAL + 3 + TLS13))
-        if [ "$PING" = OK ]; then SCORE=$((SCORE + 1)); PING_OK=$((PING_OK + 1)); fi
+        TOTAL=$((TOTAL + 2 + TLS13))
+        if [ "$PING" = OK ]; then PING_OK=$((PING_OK + 1)); fi
         if [ "$HTTP" = OK ]; then SCORE=$((SCORE + 1)); HTTP_OK=$((HTTP_OK + 1)); fi
         if [ "$TLS12_RESULT" = OK ]; then SCORE=$((SCORE + 1)); TLS_SCORE=$((TLS_SCORE + 1)); TLS12_OK=$((TLS12_OK + 1)); fi
         if [ "$TLS13_RESULT" = OK ]; then SCORE=$((SCORE + 1)); TLS_SCORE=$((TLS_SCORE + 1)); TLS13_OK=$((TLS13_OK + 1)); fi
@@ -630,20 +621,28 @@ while IFS="$TAB" read -r STRATEGY_ID STRATEGY_NAME; do
     if [ "$TLS13" -eq 1 ]; then TLS13_TEXT="$TLS13_OK/$AVAILABLE_COUNT"; else TLS13_TEXT='-'; fi
     if cancel_requested; then CANCELLED=1; break; fi
     ROW=$(printf '%-34s %-5s %7s %7s %7s %7s %7s' "$STRATEGY_NAME" "$VOICE_RESULT" "$SCORE/$TOTAL" "$PING_OK/$AVAILABLE_COUNT" "$HTTP_OK/$AVAILABLE_COUNT" "$TLS12_OK/$AVAILABLE_COUNT" "$TLS13_TEXT")
-    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$SCORE" "$TLS_SCORE" "$STRATEGY_NUMBER" "$STRATEGY_ID" "$TOTAL" "$VOICE_FLAG" "$ROW" >>"$TMP/table"
+    # In quick mode prioritize the number of domains with working HTTPS.
+    PRIORITY=$SCORE
+    if [ "$TEST_MODE" = quick ]; then PRIORITY=$((HTTPS_OK * (MAX_TOTAL + 1) + SCORE)); fi
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$PRIORITY" "$TLS_SCORE" "$STRATEGY_NUMBER" "$STRATEGY_ID" "$TOTAL" "$VOICE_FLAG" "$SCORE" "$ROW" >>"$TMP/table"
     printf '%s\t%s\t%s\n' "$STRATEGY_NAME" "$VOICE_RESULT" "$VOICE_DETAIL" >>"$TMP/voice-lines"
     if [ "$VOICE_FLAG" -eq 0 ] && [ "$AVAILABLE_COUNT" -gt 0 ]; then
-        if [ "$SCORE" -gt "$BEST_SCORE" ] || { [ "$SCORE" -eq "$BEST_SCORE" ] && [ "$TLS_SCORE" -gt "$BEST_TLS" ]; }; then
+        if [ "$PRIORITY" -gt "$BEST_PRIORITY" ] || { [ "$PRIORITY" -eq "$BEST_PRIORITY" ] && [ "$TLS_SCORE" -gt "$BEST_TLS" ]; }; then
+            BEST_PRIORITY=$PRIORITY
             BEST_SCORE=$SCORE
             BEST_TLS=$TLS_SCORE
             BEST_NAMES=$STRATEGY_NAME
             BEST_NAME=$STRATEGY_NAME
             BEST_DOMAINS="$RESULT_DIR/domains"
-        elif [ "$SCORE" -eq "$BEST_SCORE" ] && [ "$TLS_SCORE" -eq "$BEST_TLS" ]; then
+        elif [ "$PRIORITY" -eq "$BEST_PRIORITY" ] && [ "$TLS_SCORE" -eq "$BEST_TLS" ]; then
             BEST_NAMES="$BEST_NAMES, $STRATEGY_NAME"
         fi
     fi
-done <"$SOURCE/strategies.tsv"
+    if [ "$TEST_MODE" = quick ] && [ "$VOICE_FLAG" = 0 ] &&
+       [ "$HTTPS_OK" = "$AVAILABLE_COUNT" ] && [ "$AVAILABLE_COUNT" = "$TARGET_COUNT" ]; then
+        break
+    fi
+done <"$TMP/order"
 
 if [ "$CANCELLED" -eq 0 ] && ! cancel_requested && [ "$BEST_SCORE" -ge 0 ]; then
     {
@@ -656,16 +655,21 @@ if [ "$CANCELLED" -eq 0 ] && ! cancel_requested && [ "$BEST_SCORE" -ge 0 ]; then
 fi
 
 if [ -s "$TMP/table" ]; then
+    /usr/bin/sort -t "$TAB" -k6,6n -k1,1nr -k2,2nr -k3,3n "$TMP/table" >"$TMP/sorted" || exit 1
     {
-        printf '\nРейтинг (от лучшей к худшей):\n'
+        printf '\nРейтинг проверенных стратегий (Ping справочно, без баллов)\n'
         printf '%-34s %-5s %7s %7s %7s %7s %7s\n' 'Strategy' 'Voice' 'Score' 'Ping' 'HTTP' 'TLS1.2' 'TLS1.3'
-        /usr/bin/sort -t "$TAB" -k6,6n -k1,1nr -k2,2nr -k3,3n "$TMP/table" | /usr/bin/cut -f7-
+        /usr/bin/cut -f8- "$TMP/sorted"
     } | append_report
-    # Машиночитаемый порядок для меню приложения: id, score, total.
-    # Рекомендации в меню только для проверенных стратегий с HTTP/TLS целями.
-    /usr/bin/sort -t "$TAB" -k6,6n -k1,1nr -k2,2nr -k3,3n "$TMP/table" |
-        /usr/bin/awk -F "$TAB" '$6 == 0 && $5 > 0 { print $4 "\t" $1 "\t" $5 }' |
-        write_user_file "$RANKING" || true
+    if [ "$TEST_MODE" = full ] && [ "$BEST_SCORE" -ge 0 ] && [ "$CANCELLED" = 0 ] && ! cancel_requested; then
+        /usr/bin/awk -F "$TAB" '$6 == 0 && $5 > 0 { print $4 "\t" $7 "\t" $5 }' "$TMP/sorted" >"$TMP/ranking"
+        # Publish in one rename on the user's filesystem, with user privileges.
+        stage=$(run_user /usr/bin/mktemp "$RANKING.XXXXXXXX") || exit 1
+        if ! write_user_file "$stage" <"$TMP/ranking" || cancel_requested ||
+           ! run_user /bin/mv -f "$stage" "$RANKING"; then
+            run_user /bin/rm -f "$stage"
+        fi
+    fi
 fi
 if [ -s "$TMP/voice-lines" ]; then
     {

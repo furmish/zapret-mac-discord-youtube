@@ -14,14 +14,14 @@ enum NetworkStatus: Int32 {
 }
 
 enum ServiceOperation: String {
-    case start, stop, restart, test, monitor, quit
+    case start, stop, restart, test, quickTest, monitor, quit
 
     var script: String {
         switch self {
         case .start: return "install.sh"
         case .stop, .quit: return "stop.sh"
         case .restart: return "restart.sh"
-        case .test: return "test-strategies.sh"
+        case .test, .quickTest: return "test-strategies.sh"
         case .monitor: return "voice-monitor.sh"
         }
     }
@@ -160,8 +160,9 @@ extension ServiceControl: ZapretServiceControl {
                                                     andPath: runtime + "/bin/utunws"))
             let script = needsDeployment ? ServiceOperation.start.script : command.script
             var arguments = [payload + "/" + script]
-            if command == .start || command == .test || command == .monitor || needsDeployment { arguments += [payload, dataRoot] }
-            if command == .test { arguments += [String(self.uid), String(account.pointee.pw_gid)] }
+            let isTest = command == .test || command == .quickTest
+            if command == .start || isTest || command == .monitor || needsDeployment { arguments += [payload, dataRoot] }
+            if isTest { arguments += [String(self.uid), String(account.pointee.pw_gid), command == .quickTest ? "quick" : "full"] }
             if command == .monitor { arguments += [String(self.uid)] }
             let process = Process()
             process.executableURL = URL(fileURLWithPath: "/bin/sh")

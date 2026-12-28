@@ -11,7 +11,9 @@ set -u
 TMP=$1 SOURCE=$1 DATA_ROOT=$1 MODE=$2
 REPORT=$TMP/report RANKING=$TMP/ranking
 TAB=$(printf '\t')
-GAME_FILTER_DIRTY=0 VOICE_AUDIT_DISABLED=0 CANCELLED=0
+TEST_MODE=full
+if [ "$MODE" = quick ]; then TEST_MODE=quick; fi
+ VOICE_AUDIT_DISABLED=0 CANCELLED=0
 VOICE_AUDIT_IP=192.0.2.1 VOICE_AUDIT_PORT=50000 VOICE_AUDIT_PORTS=1024-65535
 ORIGINAL_IPSET=loaded
 run_user() { if [ "$1" = /usr/bin/curl ]; then [ "$MODE" != legacy ]; else "$@"; fi; }
@@ -21,14 +23,14 @@ set_progress() { :; }
 fake_route() { echo 'interface: en0'; }
 cancel_requested() { [ -f "$TMP/cancel" ]; }
 game_filter_udp_covers_voice() { return 1; }
-restore_game_filter() { GAME_FILTER_DIRTY=0; }
+set_override() { :; }
 discover_target() {
-    [ "$1" != 9 ] && [ "$MODE" != dns ] || return 0
+    { [ "$1" != 9 ] || [ "$MODE" = quick ]; } && [ "$MODE" != dns ] || return 0
     printf '2\t0\t192.0.2.%s\t000\t0\n' "$1" >"$TMP/selected-$1"
 }
 start_strategy() { echo "$1" >>"$TMP/starts"; }
 restart_engine() {
-    [ "$MODE" = dns ] || [ -s "$RESULT_DIR/1-ping" ] || exit 91
+    [ "$MODE" != quick ] && [ -s "$TMP/1-ping" ] || exit 91
 }
 voice_fake_sequences() { echo "B B"; }
 audit_voice_once() {
@@ -38,18 +40,21 @@ audit_voice_once() {
 }
 ping_test() {
     if [ "$INDEX" = 1 ]; then sleep 0.05; fi
-    echo OK >"$2"
+    echo x >>"$TMP/pings"
+    echo FAIL >"$2"
 }
 curl_test() {
     result=OK
     case "$STRATEGY_ID/$1/$INDEX" in
       first/tls12/1|first/tls12/2|second/tls12/3|second/tls12/4|weak/tls12/*) result=FAIL ;;
     esac
+    if [ "$MODE" = quick ]; then result=OK; fi
     printf '%s\t200\t0.1\n' "$result" >"$4"
 }
 tls13_test() {
     result=OK
     case "$STRATEGY_ID/$INDEX" in first/1|second/3) result=FAIL ;; esac
+    if [ "$MODE" = quick ]; then result=OK; fi
     printf '%s\t200\t0.1\n' "$result" >"$3"
 }
 '''
@@ -60,10 +65,22 @@ def check(mode):
         (d / 'strategies.tsv').write_text('weak\tWeak\nfirst\tFirst\nsecond\tSecond\nbad\tBad\n')
         (d / 'stop.sh').write_text('#!/bin/sh\nexit 0\n')
         (d / 'stop.sh').chmod(0o755)
+        old = "fake\t0\t0\nsecond\t1\t1\n"
+        (d/'ranking').write_text(old)
         subprocess.run(['/bin/sh', '-c', fixture + loop, 'test', work, mode],
                        check=True, stdout=subprocess.DEVNULL, timeout=10)
         report = (d / 'report').read_text()
         assert '\nIP:\n' not in report and '192.0.2.2' not in report
+        if mode in ('quick','cancel','fail','dns'):
+            assert (d/'ranking').read_text() == old
+        if mode == 'dns':
+            assert not (d/'starts').exists()
+            return
+        if mode == 'quick':
+            assert (d/'starts').read_text() == 'second\n'
+            assert 'Лучшая: Second (27/27)' in report
+            return
+        assert len((d/'pings').read_text().splitlines()) == 8
         if mode == 'cancel':
             assert 'Остановлено' in report and 'Лучшая:' not in report
         else:
@@ -74,11 +91,11 @@ def check(mode):
         assert 'Доступность доменов — First\n' in report
         assert (d / 'ranking').read_text().startswith('first\t')
         rows = [line.split() for line in report.splitlines() if line.startswith(('discord.', 'gateway.', 'www.gstatic.'))]
-        assert rows[0][1:] == ['FAIL', 'OK', 'OK', 'FAIL', '-' if mode == 'legacy' else 'FAIL']
+        assert rows[0][1:] == ['FAIL', 'FAIL', 'OK', 'FAIL', '-' if mode == 'legacy' else 'FAIL']
         assert rows[1][1] == ('FAIL' if mode == 'legacy' else 'OK')
         assert rows[2][1:3] == ['NO', 'DNS']
-        assert 'Лучшая: First, Second (' + ('22/24)' if mode == 'legacy' else '29/32)') in report
+        assert 'Лучшая: First, Second (' + ('14/16)' if mode == 'legacy' else '21/24)') in report
 
-for mode in ('normal', 'legacy', 'cancel', 'dns', 'fail'):
+for mode in ('quick', 'normal', 'legacy', 'cancel', 'dns', 'fail'):
     check(mode)
 print('Strategy report: tied leaders, no extra pass, TLS fallback, DNS, voice, cancellation and restart barrier OK.')

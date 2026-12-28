@@ -756,15 +756,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let alert = NSAlert()
         alert.alertStyle = .informational
         alert.messageText = "Тест стратегий"
-        alert.informativeText = "Проверка будет выполняться в фоне, повторное нажатие остановит тест."
-        alert.addButton(withTitle: "Запустить")
-        alert.addButton(withTitle: "Отмена")
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        alert.informativeText = "Быстрый поиск начинает с прошлых лидеров и останавливается, когда все домены доступны по HTTPS и пройдена проверка голоса. Полный тест проверяет все стратегии и обновляет рейтинг. Во время проверки соединения могут прерываться."
+        alert.addButton(withTitle: "Быстрый поиск")
+        alert.addButton(withTitle: "Полный тест")
+        alert.addButton(withTitle: "Отмена").keyEquivalent = "\u{1b}"
+        let mode: ServiceOperation
+        switch alert.runModal() {
+        case .alertFirstButtonReturn: mode = .quickTest
+        case .alertSecondButtonReturn: mode = .test
+        default: return
+        }
         try? fileManager.removeItem(at: report)
         try? fileManager.removeItem(at: cancel)
         testing = true
         cancellingTest = false
-        runPrivileged(.test) { [weak self] failure in
+        runPrivileged(mode) { [weak self] failure in
             guard let self else { return }
             let wasCancelled = self.cancellingTest
             self.testing = false
@@ -786,7 +792,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let best = text.split(whereSeparator: \.isNewline)
                 .first { $0.hasPrefix("Лучшая:") }
                 .map(String.init) ?? "Тест завершён"
-            self.applyStrategyRanking()
+            if mode == .test { self.applyStrategyRanking() }
             NSWorkspace.shared.open(report)
             self.showInformation(best)
         }
