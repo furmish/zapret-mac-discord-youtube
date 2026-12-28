@@ -199,6 +199,7 @@ if [ -n "$GATEWAY6" ]; then
 fi
 
 STRATEGY=$(/usr/bin/tr -d '[:space:]' <"$DATA_ROOT/selected-strategy" 2>/dev/null || true)
+TEST_OWNER=
 TEST_OVERLAP=0
 if [ -s /var/run/zapret-macos.test ] && read -r owner candidate variant </var/run/zapret-macos.test; then
     case "$owner" in
@@ -206,6 +207,7 @@ if [ -s /var/run/zapret-macos.test ] && read -r owner candidate variant </var/ru
         *)
             case "$(/bin/ps -ww -p "$owner" -o command= 2>/dev/null || true)" in
                 "/bin/sh /Library/ZapretMac/ZapretMac.app/Contents/Resources/Payload/test-strategies.sh "*)
+                    TEST_OWNER=$owner
                     STRATEGY=$candidate
                     if [ "$variant" = overlap ]; then TEST_OVERLAP=1; fi ;;
             esac ;;
@@ -258,6 +260,10 @@ if [ "$TEST_OVERLAP" = 1 ]; then GAME_TCP=12; GAME_UDP=1024-65535; fi
 VOICE_DIRECT=$(/usr/bin/tr -d '[:space:]' 2>/dev/null <"$DATA_ROOT/voice-direct" || true)
 case "$VOICE_DIRECT" in enabled) ;; *) VOICE_DIRECT=disabled ;; esac
 /bin/sh "$BASE/render-profile.sh" "$BASE" "$RUNTIME_LISTS" "$IPSET" "$STRATEGY" "$WS_MODE" "$GAME_TCP" "$GAME_UDP" > /var/run/zapret-macos.conf
+# A running engine alone cannot confirm that the requested profile was loaded.
+if [ -n "$TEST_OWNER" ]; then
+    (umask 077; printf '%s %s %s\n' "$TEST_OWNER" "$STRATEGY" "$variant" >/var/run/zapret-macos.test.applied)
+fi
 printf '%s\n' "--pidfile=$PID_FILE" >> /var/run/zapret-macos.conf
 
 

@@ -99,3 +99,32 @@ def check(mode):
 for mode in ('quick', 'normal', 'legacy', 'cancel', 'dns', 'fail'):
     check(mode)
 print('Strategy report: tied leaders, no extra pass, TLS fallback, DNS, voice, cancellation and restart barrier OK.')
+
+# Exercise the same process ownership check as launchd without starting the service.
+run = (root / 'macos/Payload/run.sh').read_text()
+selection = run[run.index('STRATEGY=$('):run.index('if [ -L "$DATA_ROOT" ]')]
+ack = run[run.index('if [ -n "$TEST_OWNER" ]'):run.index('\nfi', run.index('if [ -n "$TEST_OWNER" ]')) + 3]
+override = src[src.index('set_override()'):src.index('restore()')]
+with tempfile.TemporaryDirectory() as tmp:
+    work = Path(tmp)
+    script = work / 'test-strategies.sh'
+    (work / 'selected-strategy').write_text('general')
+    block = (selection + ack).replace('/var/run/zapret-macos.test', str(work/'trial'))
+    block = block.replace('/Library/ZapretMac/ZapretMac.app/Contents/Resources/Payload/test-strategies.sh', str(script))
+    script.write_text('set -eu\nBASE=$1 DATA_ROOT=$2 OVERRIDE=$2/trial\n' + override + '''
+set_override general-alt4 overlap
+''' + block + '''
+test "$STRATEGY" = general-alt4
+test "$TEST_OVERLAP" = 1
+cmp "$OVERRIDE" "$OVERRIDE.applied"
+set_override general-alt4 normal
+test ! -e "$OVERRIDE.applied"
+echo '1 general-alt4 overlap' >"$OVERRIDE"
+''' + block + '''
+test "$STRATEGY" = general
+test "$TEST_OVERLAP" = 0
+test ! -e "$OVERRIDE.applied"
+''')
+    subprocess.run(['/bin/sh', script, root/'macos/Payload', work], check=True)
+    assert (work / 'selected-strategy').read_text() == 'general'
+print('Temporary profile ownership, acknowledgement and stale owner recovery OK.')

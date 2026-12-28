@@ -59,6 +59,7 @@ if /bin/launchctl print system/io.github.furmish.zapretmac >/dev/null 2>&1; then
 
 # Only the root-owned transient file changes. Never overwrite user settings.
 set_override() {
+    /bin/rm -f "$OVERRIDE.applied" || return 1
     (umask 077; printf '%s %s %s\n' "$$" "$1" "$2" >"$OVERRIDE.tmp") &&
         /bin/mv -f "$OVERRIDE.tmp" "$OVERRIDE"
 }
@@ -66,7 +67,7 @@ set_override() {
 restore() {
     trap - EXIT INT TERM HUP
     set_progress 'Восстановление настроек'
-    /bin/rm -f "$OVERRIDE" "$OVERRIDE.tmp"
+    /bin/rm -f "$OVERRIDE" "$OVERRIDE.tmp" "$OVERRIDE.applied"
     # Stop/Quit requests should not start a fresh engine during teardown.
     if [ -f "$CANCEL" ] && [ "$(run_user /usr/bin/head -c 4 "$CANCEL" 2>/dev/null)" = stop ]; then
         ORIGINAL_RUNNING=0
@@ -373,7 +374,7 @@ wait_for_engine() {
             echo 'Перехват приостановлен. Проверьте сеть и VPN.' >&2
             exit 1
         fi
-        NEW_PID=$(/usr/bin/pgrep -x utunws 2>/dev/null | /usr/bin/head -1)
+        NEW_PID=$(/bin/cat /var/run/zapret-macos.engine.pid 2>/dev/null)
         if [ -n "$NEW_PID" ] && [ "$NEW_PID" != "$OLD_PID" ] && /bin/sh "$BASE/status.sh" >/dev/null 2>&1; then
             return 0
         fi
@@ -391,17 +392,17 @@ start_engine() {
     else
         if ! "$BASE/restart.sh" >"$TMP/restart.log" 2>&1; then return 1; fi
     fi
-    wait_for_engine "$OLD_PID"
+    wait_for_engine "$OLD_PID" && /usr/bin/cmp -s "$OVERRIDE" "$OVERRIDE.applied"
 }
 
 start_strategy() {
-    OLD_PID=$(/usr/bin/pgrep -x utunws 2>/dev/null | /usr/bin/head -1)
+    OLD_PID=$(/bin/cat /var/run/zapret-macos.engine.pid 2>/dev/null)
     set_override "$1" normal || return 1
     start_engine "$OLD_PID"
 }
 
 restart_engine() {
-    OLD_PID=$(/usr/bin/pgrep -x utunws 2>/dev/null | /usr/bin/head -1)
+    OLD_PID=$(/bin/cat /var/run/zapret-macos.engine.pid 2>/dev/null)
     start_engine "$OLD_PID"
 }
 
