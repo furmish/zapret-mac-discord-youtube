@@ -252,3 +252,11 @@ private extension FileManager {
         (try? attributesOfItem(atPath: "/dev/console")[.ownerAccountID] as? NSNumber)?.uint32Value
     }
 }
+
+extension ServiceControl {
+    static func makeConnection() -> NSXPCConnection {
+        let connection = NSXPCConnection(machServiceName: name, options: .privileged)
+        connection.remoteObjectInterface = NSXPCInterface(with: ZapretServiceControl.self)
+        return connection
+    }
+}

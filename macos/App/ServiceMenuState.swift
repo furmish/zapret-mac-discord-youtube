@@ -7,6 +7,11 @@ struct ServiceMenuState {
     private(set) var shutdownFailed = false
     private(set) var exiting = false
 
+    var monitoringVoice = false
+    var cancellingMonitor = false
+    var testing = false
+    var cancellingTest = false
+    var busy: Bool { operation != nil || monitoringVoice || testing }
     var transition: ServiceOperation? {
         if let pendingShutdown { return pendingShutdown }
         switch operation {
