@@ -450,6 +450,9 @@ EOF
             VOICE_FLAG=0
             VOICE_DETAIL=$VOICE_AUDIT_DETAIL
             if [ "$VOICE_GF_OVERLAP" -eq 0 ] && [ "$ORIGINAL_IPSET" != none ]; then
+                # The normal audit overlaps HTTP/TLS. Changing Game Filter
+                # or restarting the engine must wait for every domain probe.
+                wait
                 if cancel_requested; then return 0; fi
                 # Force Game Filter UDP to overlap the voice ports. run.sh
                 # renders the profile only on restart, so the engine has to
@@ -543,32 +546,23 @@ if run_user /usr/bin/curl --tls-max 1.3 --version >/dev/null 2>&1; then TLS13=1;
     /bin/date '+%Y-%m-%d %H:%M:%S %z'
     if [ "$TLS13" -eq 1 ]; then printf 'TLS1.3: проверяется для каждой стратегии\n'; else printf 'TLS1.3: параметр недоступен в curl\n'; fi
     printf 'IPSet: %s\n' "${ORIGINAL_IPSET:-none}"
-    printf '\nIP:\n'
 } | append_report
 
+# Resolve once. Even an address unreachable without interception is
+# eligible for every strategy. Keep the same target order in the report.
 INDEX=0
-printf '%s\n' "$TARGETS" | while IFS= read -r HOST; do
+AVAILABLE_COUNT=0
+while IFS= read -r HOST; do
     INDEX=$((INDEX + 1))
+    IP='-'
     if [ -s "$TMP/selected-$INDEX" ]; then
-        OLD_IFS=$IFS
-        IFS="$(printf '\t')"
-        set -- $(/bin/cat "$TMP/selected-$INDEX")
-        IFS=$OLD_IFS
-        RANK=$1
-        CONNECT=$2
-        IP=$3
-        case "$RANK" in
-            0) STATE='ok' ;;
-            1) STATE='tcp' ;;
-            *) STATE='timeout' ;;
-        esac
-        printf '%-30s %-15s %s\n' "$HOST" "$IP" "$STATE" | append_report
-        printf '1\n' >"$TMP/available-$INDEX"
-    else
-        printf '%-30s -\n' "$HOST" | append_report
+        IFS="$TAB" read -r _rank _connect IP _rest <"$TMP/selected-$INDEX"
+        AVAILABLE_COUNT=$((AVAILABLE_COUNT + 1))
     fi
-done
-AVAILABLE_COUNT=$(/bin/ls "$TMP"/available-* 2>/dev/null | /usr/bin/wc -l | /usr/bin/tr -d ' ')
+    printf '%s\t%s\t%s\n' "$INDEX" "$HOST" "$IP"
+done >"$TMP/targets" <<EOF
+$TARGETS
+EOF
 
 BEST_SCORE=-1
 BEST_TLS=-1
@@ -594,18 +588,15 @@ while IFS="$TAB" read -r STRATEGY_ID STRATEGY_NAME; do
         printf '%-34s %s\n' "$STRATEGY_NAME" 'ошибка запуска' >>"$TMP/errors"
         continue
     fi
-    INDEX=0
-    while IFS= read -r HOST; do
-        INDEX=$((INDEX + 1))
-        [ -s "$TMP/available-$INDEX" ] || continue
-        IP=$(/usr/bin/awk -F "$TAB" '{print $3}' "$TMP/selected-$INDEX")
+    while IFS="$TAB" read -r INDEX HOST IP; do
+        [ "$IP" != - ] || continue
         ping_test "$IP" "$RESULT_DIR/$INDEX-ping" &
         curl_test http "$HOST" "$IP" "$RESULT_DIR/$INDEX-http" &
         curl_test tls12 "$HOST" "$IP" "$RESULT_DIR/$INDEX-tls12" &
         if [ "$TLS13" -eq 1 ]; then tls13_test "$HOST" "$IP" "$RESULT_DIR/$INDEX-tls13" & fi
-    done <<EOF
-$TARGETS
-EOF
+    done <"$TMP/targets"
+    # The voice audit only captures UDP to its own destination and port.
+    if ! cancel_requested; then voice_audit_for_strategy "$RESULT_DIR"; fi
     wait
     if cancel_requested; then CANCELLED=1; break; fi
     SCORE=0
@@ -615,26 +606,28 @@ EOF
     HTTP_OK=0
     TLS12_OK=0
     TLS13_OK=0
-    INDEX=0
-    while IFS= read -r HOST; do
-        INDEX=$((INDEX + 1))
-        [ -s "$TMP/available-$INDEX" ] || continue
-        IP=$(/usr/bin/awk -F "$TAB" '{print $3}' "$TMP/selected-$INDEX")
-        PING=$(/usr/bin/awk -F "$TAB" '{print $1}' "$RESULT_DIR/$INDEX-ping")
-        HTTP=$(/usr/bin/awk -F "$TAB" '{print $1}' "$RESULT_DIR/$INDEX-http")
-        TLS12_RESULT=$(/usr/bin/awk -F "$TAB" '{print $1}' "$RESULT_DIR/$INDEX-tls12")
-        TLS13_RESULT='N/A'
-        if [ "$TLS13" -eq 1 ]; then TLS13_RESULT=$(/usr/bin/awk -F "$TAB" '{print $1}' "$RESULT_DIR/$INDEX-tls13"); fi
+    while IFS="$TAB" read -r INDEX HOST IP; do
+        if [ "$IP" = - ]; then
+            printf '%-30s %-8s %-6s %-6s %-7s %s\n' "$HOST" 'NO DNS' - - - -
+            continue
+        fi
+        IFS="$TAB" read -r PING _rest <"$RESULT_DIR/$INDEX-ping" || PING=FAIL
+        IFS="$TAB" read -r HTTP _rest <"$RESULT_DIR/$INDEX-http" || HTTP=FAIL
+        IFS="$TAB" read -r TLS12_RESULT _rest <"$RESULT_DIR/$INDEX-tls12" || TLS12_RESULT=FAIL
+        TLS13_RESULT='-'
+        if [ "$TLS13" -eq 1 ]; then
+            IFS="$TAB" read -r TLS13_RESULT _rest <"$RESULT_DIR/$INDEX-tls13" || TLS13_RESULT=FAIL
+        fi
+        HTTPS=FAIL
+        if [ "$TLS12_RESULT" = OK ] || [ "$TLS13_RESULT" = OK ]; then HTTPS=OK; fi
+        printf '%-30s %-8s %-6s %-6s %-7s %s\n' "$HOST" "$HTTPS" "$PING" "$HTTP" "$TLS12_RESULT" "$TLS13_RESULT"
         TOTAL=$((TOTAL + 3 + TLS13))
         if [ "$PING" = OK ]; then SCORE=$((SCORE + 1)); PING_OK=$((PING_OK + 1)); fi
         if [ "$HTTP" = OK ]; then SCORE=$((SCORE + 1)); HTTP_OK=$((HTTP_OK + 1)); fi
         if [ "$TLS12_RESULT" = OK ]; then SCORE=$((SCORE + 1)); TLS_SCORE=$((TLS_SCORE + 1)); TLS12_OK=$((TLS12_OK + 1)); fi
         if [ "$TLS13_RESULT" = OK ]; then SCORE=$((SCORE + 1)); TLS_SCORE=$((TLS_SCORE + 1)); TLS13_OK=$((TLS13_OK + 1)); fi
-    done <<EOF
-$TARGETS
-EOF
+    done <"$TMP/targets" >"$RESULT_DIR/domains"
     if [ "$TLS13" -eq 1 ]; then TLS13_TEXT="$TLS13_OK/$AVAILABLE_COUNT"; else TLS13_TEXT='-'; fi
-    voice_audit_for_strategy "$RESULT_DIR"
     if cancel_requested; then CANCELLED=1; break; fi
     ROW=$(printf '%-34s %-5s %7s %7s %7s %7s %7s' "$STRATEGY_NAME" "$VOICE_RESULT" "$SCORE/$TOTAL" "$PING_OK/$AVAILABLE_COUNT" "$HTTP_OK/$AVAILABLE_COUNT" "$TLS12_OK/$AVAILABLE_COUNT" "$TLS13_TEXT")
     printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$SCORE" "$TLS_SCORE" "$STRATEGY_NUMBER" "$STRATEGY_ID" "$TOTAL" "$VOICE_FLAG" "$ROW" >>"$TMP/table"
@@ -644,11 +637,23 @@ EOF
             BEST_SCORE=$SCORE
             BEST_TLS=$TLS_SCORE
             BEST_NAMES=$STRATEGY_NAME
+            BEST_NAME=$STRATEGY_NAME
+            BEST_DOMAINS="$RESULT_DIR/domains"
         elif [ "$SCORE" -eq "$BEST_SCORE" ] && [ "$TLS_SCORE" -eq "$BEST_TLS" ]; then
             BEST_NAMES="$BEST_NAMES, $STRATEGY_NAME"
         fi
     fi
 done <"$SOURCE/strategies.tsv"
+
+if [ "$CANCELLED" -eq 0 ] && ! cancel_requested && [ "$BEST_SCORE" -ge 0 ]; then
+    {
+        printf '\nЛучшая: %s (%s/%s)\n' "$BEST_NAMES" "$BEST_SCORE" "$MAX_TOTAL"
+        printf '\nДоступность доменов — %s\n' "$BEST_NAME"
+        printf '%-30s %-8s %-6s %-6s %-7s %s\n' Domain HTTPS Ping HTTP TLS1.2 TLS1.3
+        /bin/cat "$BEST_DOMAINS"
+        printf 'HTTPS OK — успешный запрос по TLS 1.2 или 1.3. NO DNS — адрес не найден. Прочерк — проверка не выполнялась.\n'
+    } | append_report
+fi
 
 if [ -s "$TMP/table" ]; then
     {
@@ -677,11 +682,9 @@ fi
 
 if [ "$CANCELLED" -eq 1 ] || cancel_requested; then
     printf '\nОстановлено\n' | append_report
-elif [ "$BEST_SCORE" -ge 0 ]; then
-    printf '\nЛучшая: %s (%s/%s)\n' "$BEST_NAMES" "$BEST_SCORE" "$MAX_TOTAL" | append_report
-elif [ "$AVAILABLE_COUNT" -gt 0 ]; then
+elif [ "$BEST_SCORE" -lt 0 ] && [ "$AVAILABLE_COUNT" -gt 0 ]; then
     printf '\nЛучшая: не определена (ни одна стратегия не прошла аудит голоса)\n' | append_report
-else
+elif [ "$BEST_SCORE" -lt 0 ]; then
     printf '\nЛучшая: не определена\n' | append_report
 fi
 printf 'Готово\n'
