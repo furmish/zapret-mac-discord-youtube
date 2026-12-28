@@ -12,6 +12,50 @@
 #include <unistd.h>
 #include "voice-observer.h"
 
+#include <arpa/inet.h>
+#include <ifaddrs.h>
+#include <net/if.h>
+#include <net/if_dl.h>
+#include <net/if_types.h>
+#include <string.h>
+#include <sys/ioctl.h>
+
+// Read the interface addresses together. Never fall back to another interface.
+static int link_snapshot(const char *name)
+{
+    struct ifreq req = {0};
+    if (strncmp(name, "en", 2) || !name[2] || name[2 + strspn(name+2, "0123456789")] ||
+        strlcpy(req.ifr_name, name, sizeof(req.ifr_name)) >= sizeof(req.ifr_name)) return 1;
+    struct ifaddrs *list;
+    if (getifaddrs(&list)) return 1;
+    char ip[INET_ADDRSTRLEN] = {0};
+    unsigned char mac[6] = {0};
+    bool found = false;
+    for (struct ifaddrs *it = list; it; it = it->ifa_next) {
+        if (!it->ifa_addr || strcmp(name, it->ifa_name) ||
+            (it->ifa_flags & (IFF_UP | IFF_RUNNING)) != (IFF_UP | IFF_RUNNING)) continue;
+        if (it->ifa_addr->sa_family == AF_INET && !ip[0])
+            inet_ntop(AF_INET, &((struct sockaddr_in *)it->ifa_addr)->sin_addr, ip, sizeof(ip));
+        if (it->ifa_addr->sa_family == AF_LINK) {
+            struct sockaddr_dl *dl = (struct sockaddr_dl *)it->ifa_addr;
+            if (dl->sdl_type == IFT_ETHER && dl->sdl_alen == sizeof(mac)) {
+                memcpy(mac, LLADDR(dl), sizeof(mac));
+                found = true;
+            }
+        }
+    }
+    freeifaddrs(list);
+    if (!found || !ip[0]) return 1;
+    int fd = socket(AF_INET, SOCK_DGRAM, 0);
+    if (fd < 0) return 1;
+    int result = ioctl(fd, SIOCGIFMTU, &req);
+    close(fd);
+    if (result || req.ifr_mtu < 68) return 1;
+    printf("%02x:%02x:%02x:%02x:%02x:%02x %d %s\n",
+           mac[0], mac[1], mac[2], mac[3], mac[4], mac[5], req.ifr_mtu, ip);
+    return 0;
+}
+
 static io_connect_t power;
 static dispatch_source_t networkTimer;
 
@@ -55,6 +99,7 @@ static void watchExit(pid_t pid)
 
 int main(int argc, char **argv)
 {
+    if (argc == 3 && !strcmp(argv[1], "--link")) return link_snapshot(argv[2]);
     if (argc != 4 && argc != 6) return 2;
     pid_t parent = atoi(argv[1]), engine = atoi(argv[2]);
     const char *voice = argv[3];

@@ -23,18 +23,8 @@ EOF
 }
 
 read_link() {
-    link_info=$(/sbin/ifconfig "$1" 2>/dev/null) || return 1
-    link_mac=
-    link_mtu=
-    link_ip=
-    while read -r key value rest; do
-        case "$key" in
-            "$1:") link_mtu=${rest#*mtu }; link_mtu=${link_mtu%% *} ;;
-            ether) link_mac=$value ;;
-            inet) if [ -z "$link_ip" ]; then link_ip=$value; fi ;;
-            status:) [ "$value" != inactive ] || return 1 ;;
-        esac
-    done <<EOF
+    link_info=$("${SOURCE:-$BASE}/bin/network-watch" --link "$1") || return 1
+    read -r link_mac link_mtu link_ip <<EOF
 $link_info
 EOF
     case "$link_mac" in *:*:*:*:*:*) ;; *) return 1 ;; esac

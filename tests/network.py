@@ -8,7 +8,12 @@ network = (payload / "network.sh").read_text()
 for command in ("/sbin/route", "/sbin/ifconfig", "/usr/sbin/arp", "/sbin/ping"):
     network = network.replace(command, "mock_" + Path(command).name)
 
+network = network.replace('"${SOURCE:-$BASE}/bin/network-watch" --link', 'mock_link')
 mocks = """
+mock_link() {
+    [ "$active" = active ] || return 1
+    echo "02:00:00:00:00:01 $mtu $ip"
+}
 iface=utun8
 gateway=10.0.0.1
 ip=10.0.0.5

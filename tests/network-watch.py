@@ -10,6 +10,9 @@ root = Path(__file__).resolve().parents[1]
 watch = root / 'build/macos/network-watch'
 network = root / 'macos/Payload/network.sh'
 
+for iface in ('lo0', 'utun50', 'en0extra', 'en999999'):
+    assert subprocess.run([watch, '--link', iface], capture_output=True).returncode == 1
+
 def expect(proc, event):
     deadline = time.monotonic() + 4
     while time.monotonic() < deadline:
