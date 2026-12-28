@@ -1,0 +1,5 @@
+--template=i
+--ipset-exclude="@LISTS@/ipset-exclude.txt" --ipset-exclude="@LISTS@/ipset-exclude-user.txt"
+--new
+--template=h
+--hostlist-exclude="@LISTS@/list-exclude.txt" --hostlist-exclude="@LISTS@/list-exclude-user.txt"

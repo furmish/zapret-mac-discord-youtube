@@ -268,7 +268,7 @@ voice_fake_sequences() {
             return neg ? !matched : matched
         }
         BEGIN { inblock = 0; cfilter = ""; ipdisc = ""; stun = ""; invalid = 0 }
-        /^--name="Discord Voice"$/ { inblock = 1; cfilter = ""; next }
+        /^--name="discord_voice"$/ { inblock = 1; cfilter = ""; next }
         inblock && /^--new$/ { exit }
         inblock && /^--payload=/ {
             cfilter = substr($0, 11)

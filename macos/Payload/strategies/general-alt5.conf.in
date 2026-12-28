@@ -2,15 +2,8 @@
 @WS_OPTIONS@
 --ipcache-hostname=1
 --ipcache-lifetime=86400
---lua-init=@"@BASE@/lua/blobs.lua"
---lua-init=@"@BASE@/lua/zapret-lib.lua"
---lua-init=@"@BASE@/lua/zapret-antidpi.lua"
---lua-init=@"@BASE@/lua/game-filter.lua"
---template=i
---ipset-exclude="@LISTS@/ipset-exclude.txt" --ipset-exclude="@LISTS@/ipset-exclude-user.txt"
---new
---template=h
---hostlist-exclude="@LISTS@/list-exclude.txt" --hostlist-exclude="@LISTS@/list-exclude-user.txt"
+@lua@
+@exclusions@
 --import=i
 --new
 @WS_PROFILE@
@@ -23,7 +16,7 @@
 --lua-desync=fake:blob=quic_google3:repeats=1
 --lua-desync=udplen:increment=32:min=1200:max=1300
 --new
---name="Discord Voice"
+--name="discord_voice"
 --filter-udp=19294-19344,50000-50100
 --filter-l7=discord,stun
 --payload=discord_ip_discovery,stun

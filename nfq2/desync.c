@@ -1565,7 +1565,7 @@ static void report_voice_direct(const struct play_state *ps)
 		return;
 	if (ps->l7proto != L7_DISCORD && ps->l7proto != L7_STUN)
 		return;
-	if (strncmp(PROFILE_NAME(ps->dp), "Discord Voice", 13) != 0)
+	if (strcmp(PROFILE_NAME(ps->dp), "discord_voice") && strcmp(PROFILE_NAME(ps->dp), "discord_voice_alt"))
 		return;
 	if (ps->l7payload != L7P_UNKNOWN || (ps->verdict & VERDICT_MASK) != VERDICT_PASS ||
 	    !discord_media_packet(ps->dis->data_payload, ps->dis->len_payload))

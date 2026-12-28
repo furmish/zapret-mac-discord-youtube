@@ -245,7 +245,7 @@ def simulate_block(block, cls, payload):
 
 def expected_for_profile(profile):
     blocks = profile_blocks(profile.decode())
-    voice = find_block(blocks,'Discord Voice')
+    voice = find_block(blocks,'discord_voice')
     game_filter = find_block(blocks,'GameFilter UDP')
     ipdisc = simulate_block(voice,'discord_ip_discovery',IPDISC)
     stun = simulate_block(voice,'stun',STUN)
@@ -308,7 +308,7 @@ def check_all_strategies_voice_priority():
         strategy = line.split('\t')[0]
         profile = render(strategy,'default-lists/ipset-all.txt').decode()
         blocks = profile_blocks(profile)
-        voice = find_block(blocks,'Discord Voice')
+        voice = find_block(blocks,'discord_voice')
         assert '--filter-l7=discord,stun' in voice, strategy
         udp_filters = [item[len('--filter-udp='):] for item in voice
                        if item.startswith('--filter-udp=')]
@@ -316,7 +316,7 @@ def check_all_strategies_voice_priority():
         for port in (19294,19295,19344,50000,50100):
             assert any(port_filter_matches(f,port) for f in udp_filters), (strategy,port)
         names = [block_name(block) for block in blocks]
-        assert names.index('Discord Voice') < names.index('GameFilter UDP'), strategy
+        assert names.index('discord_voice') < names.index('GameFilter UDP'), strategy
     print('All strategies prioritize known Discord/STUN traffic before GameFilter UDP.')
 
 
